@@ -321,10 +321,10 @@ export function Composer({
                           <Lightbulb size={18} />
                           <span className="write-tools-tile-label">Brainstorm</span>
                         </button>
-                        <button type="button" role="menuitem" className="write-tools-tile" aria-label={systemPrompt.trim() ? "Edit system prompt, custom" : "Edit system prompt"} onClick={() => { setSystemPromptOpen(true); setContextMenuOpen(false); }}>
+                        <button type="button" role="menuitem" className="write-tools-tile" title="System prompt" aria-label={systemPrompt.trim() ? "Edit system prompt, custom" : "Edit system prompt"} onClick={() => { setSystemPromptOpen(true); setContextMenuOpen(false); }}>
                           <ScrollText size={18} />
                           {systemPrompt.trim() && <span className="write-tools-dot" />}
-                          <span className="write-tools-tile-label">Prompt</span>
+                          <span className="write-tools-tile-label">Instructions</span>
                         </button>
                         <button type="button" role="menuitem" className="write-tools-tile" aria-label={`Open history, ${writeHistoryEntries.length} saved events`} onClick={() => { setHistoryOpen(true); setContextMenuOpen(false); }}>
                           <HistoryIcon size={18} />

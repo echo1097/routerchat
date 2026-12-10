@@ -3355,7 +3355,7 @@ typography exactly or the swap at the end of a generation shows a seam */
 }
 
 .write-tools-menu {
-  width: 18.5rem;
+  width: 20rem;
   max-width: calc(100vw - 24px);
   border-radius: 16px;
   background: #292929;
@@ -3459,8 +3459,9 @@ typography exactly or the swap at the end of a generation shows a seam */
 }
 
 .write-tools-seg .t-tab {
+  flex: 0 0 auto;
   height: 28px;
-  padding: 0 11px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 500;
   line-height: 1;

@@ -17,6 +17,7 @@ import { MAX_FILES_PER_MESSAGE } from "../attachments/attachmentsApi.js";
 import { MaskIcon } from "../components/IconButton.jsx";
 import { ChevronDown, Square, Plus, SlidersHorizontal, BookOpen, Lightbulb, ScrollText, History as HistoryIcon, RefreshCw } from "lucide-react";
 import { ContextWindowMeter } from "../components/ContextWindowMeter.jsx";
+import { SlidingTabs } from "../components/SlidingTabs.jsx";
 import { WriteHistoryModal } from "../writing/WriteHistoryModal.jsx";
 import { SystemPromptModal } from "../settings/SystemPromptModal.jsx";
 import { DEFAULT_PROVIDER } from "../providers/providerApi.js";
@@ -27,10 +28,15 @@ const WRITE_GENERATION_MODES = {
   new: "New Chapter",
 };
 
-const LOREBOOK_UPDATE_MODES = {
-  auto: "Auto Lorebook",
-  manual: "Manual Lorebook",
-};
+const WRITE_MODE_OPTIONS = [
+  { value: "edit", label: "Edits chapter" },
+  { value: "new", label: "New chapter" },
+];
+
+const LOREBOOK_SAVING_OPTIONS = [
+  { value: "auto", label: "Auto" },
+  { value: "manual", label: "Manual" },
+];
 
 function ComposerMenuButton({ label, detail, active = false, dataTour, disabled = false, onClick }) {
   return (
@@ -330,16 +336,31 @@ export function Composer({
                       <div className="write-tools-modes">
                         <div className="write-tools-mode">
                           <span className="write-tools-mode-label">Next reply</span>
-                          <div className="write-tools-seg" data-tour="write-generation-mode">
-                            <button type="button" role="menuitemradio" aria-checked={writeGenerationMode === "edit"} onClick={() => { if (writeGenerationMode !== "edit") onToggleWriteGenerationMode(); }}>Edits chapter</button>
-                            <button type="button" role="menuitemradio" aria-checked={writeGenerationMode === "new"} onClick={() => { if (writeGenerationMode !== "new") onToggleWriteGenerationMode(); }}>New chapter</button>
+                          <div data-tour="write-generation-mode">
+                            <SlidingTabs
+                              className="write-tools-seg"
+                              ariaLabel="Next reply"
+                              options={WRITE_MODE_OPTIONS}
+                              value={writeGenerationMode}
+                              getValue={(option) => option.value}
+                              getLabel={(option) => option.label}
+                              onChange={(mode) => { if (mode !== writeGenerationMode) onToggleWriteGenerationMode(); }}
+                            />
                           </div>
                         </div>
                         <div className="write-tools-mode">
                           <span className="write-tools-mode-label">Lorebook saving</span>
-                          <div className="write-tools-seg" data-tour="write-lorebook-mode">
-                            <button type="button" role="menuitemradio" aria-checked={Boolean(settings.lorebook_auto)} disabled={isStreaming || lorebookUpdating} onClick={() => { if (!settings.lorebook_auto) onSetLorebookAuto(true); }}>Auto</button>
-                            <button type="button" role="menuitemradio" aria-checked={!settings.lorebook_auto} disabled={isStreaming || lorebookUpdating} onClick={() => { if (settings.lorebook_auto) onSetLorebookAuto(false); }}>Manual</button>
+                          <div data-tour="write-lorebook-mode">
+                            <SlidingTabs
+                              className="write-tools-seg"
+                              ariaLabel="Lorebook saving"
+                              options={LOREBOOK_SAVING_OPTIONS}
+                              value={settings.lorebook_auto ? "auto" : "manual"}
+                              disabled={isStreaming || lorebookUpdating}
+                              getValue={(option) => option.value}
+                              getLabel={(option) => option.label}
+                              onChange={(mode) => onSetLorebookAuto(mode === "auto")}
+                            />
                           </div>
                         </div>
                         <button type="button" role="menuitem" data-tour="write-lorebook-update" className="write-tools-update" data-busy={lorebookUpdating} disabled={lorebookUpdating || isStreaming} onClick={() => { onUpdateLorebook(); setContextMenuOpen(false); }}>

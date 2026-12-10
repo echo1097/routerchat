@@ -44,7 +44,7 @@ for (const mode of modes) {
       await expect(surface).toHaveClass(/compact-composer/);
       if (mode.name === "write") {
         await surface.getByRole("button", { name: /Writing tools/ }).click();
-        await expect(page.getByRole("menuitem", { name: /Lorebook Story knowledge/ })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Open lorebook" })).toBeVisible();
       }
       if (mode.name === "brainstorm") {
         await surface.getByRole("button", { name: /New ideas:/ }).click();

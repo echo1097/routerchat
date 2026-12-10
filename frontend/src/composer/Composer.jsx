@@ -15,8 +15,9 @@ import AttachmentChips from "../attachments/AttachmentChips.jsx";
 import AttachButton from "../attachments/AttachButton.jsx";
 import { MAX_FILES_PER_MESSAGE } from "../attachments/attachmentsApi.js";
 import { MaskIcon } from "../components/IconButton.jsx";
-import { ChevronDown, Square, Plus, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Square, Plus, SlidersHorizontal, BookOpen, Lightbulb, ScrollText, History as HistoryIcon, RefreshCw } from "lucide-react";
 import { ContextWindowMeter } from "../components/ContextWindowMeter.jsx";
+import { SlidingTabs } from "../components/SlidingTabs.jsx";
 import { WriteHistoryModal } from "../writing/WriteHistoryModal.jsx";
 import { SystemPromptModal } from "../settings/SystemPromptModal.jsx";
 import { DEFAULT_PROVIDER } from "../providers/providerApi.js";
@@ -27,10 +28,15 @@ const WRITE_GENERATION_MODES = {
   new: "New Chapter",
 };
 
-const LOREBOOK_UPDATE_MODES = {
-  auto: "Auto Lorebook",
-  manual: "Manual Lorebook",
-};
+const WRITE_MODE_OPTIONS = [
+  { value: "edit", label: "Edits chapter" },
+  { value: "new", label: "New chapter" },
+];
+
+const LOREBOOK_SAVING_OPTIONS = [
+  { value: "auto", label: "Auto" },
+  { value: "manual", label: "Manual" },
+];
 
 function ComposerMenuButton({ label, detail, active = false, dataTour, disabled = false, onClick }) {
   return (
@@ -305,27 +311,63 @@ export function Composer({
                     <ChevronDown size={14} className={cx("writing-tools-chevron transition-transform duration-200", contextMenuOpen && "rotate-180")} />
                   </button>
                   {contextMenuOpen && (
-                    <div role="menu" data-tour="write-tools-menu" className="absolute bottom-[calc(100%+8px)] -left-4 z-30 w-72 rounded-2xl bg-[#292929] p-1.5">
-                      <ComposerMenuButton label="Lorebook" detail="Story knowledge" onClick={() => { onOpenLorebook(); setContextMenuOpen(false); }} />
-                      <ComposerMenuButton label="Brainstorm" detail="Branch story ideas" onClick={() => { onOpenBrainstorm(); setContextMenuOpen(false); }} />
-                      <ComposerMenuButton label="System Prompt" detail={systemPrompt.trim() ? "Custom instructions" : "Default instructions"} onClick={() => { setSystemPromptOpen(true); setContextMenuOpen(false); }} active={Boolean(systemPrompt.trim())} />
-                      <ComposerMenuButton label="History" detail={`${writeHistoryEntries.length} saved events`} onClick={() => { setHistoryOpen(true); setContextMenuOpen(false); }} />
-                      <div className="my-1 border-t border-white/[0.08]" />
-                      <ComposerMenuButton dataTour="write-generation-mode" label={WRITE_GENERATION_MODES[writeGenerationMode]} detail="Switch writing action" onClick={onToggleWriteGenerationMode} />
-                      <ComposerMenuButton
-                        dataTour="write-lorebook-mode"
-                        label={LOREBOOK_UPDATE_MODES[settings.lorebook_auto ? "auto" : "manual"]}
-                        detail="Switch update mode"
-                        disabled={isStreaming || lorebookUpdating}
-                        onClick={() => onSetLorebookAuto(!settings.lorebook_auto)}
-                      />
-                      <ComposerMenuButton
-                        dataTour="write-lorebook-update"
-                        label="Update Lorebook"
-                        detail="Save story details"
-                        disabled={lorebookUpdating || isStreaming}
-                        onClick={() => { onUpdateLorebook(); setContextMenuOpen(false); }}
-                      />
+                    <div role="menu" data-tour="write-tools-menu" className="write-tools-menu absolute bottom-[calc(100%+8px)] -left-4 z-30">
+                      <div className="write-tools-tiles">
+                        <button type="button" role="menuitem" className="write-tools-tile" aria-label="Open lorebook" onClick={() => { onOpenLorebook(); setContextMenuOpen(false); }}>
+                          <BookOpen size={18} />
+                          <span className="write-tools-tile-label">Lorebook</span>
+                        </button>
+                        <button type="button" role="menuitem" className="write-tools-tile" aria-label="Open brainstorm" onClick={() => { onOpenBrainstorm(); setContextMenuOpen(false); }}>
+                          <Lightbulb size={18} />
+                          <span className="write-tools-tile-label">Brainstorm</span>
+                        </button>
+                        <button type="button" role="menuitem" className="write-tools-tile" title="System prompt" aria-label={systemPrompt.trim() ? "Edit system prompt, custom" : "Edit system prompt"} onClick={() => { setSystemPromptOpen(true); setContextMenuOpen(false); }}>
+                          <ScrollText size={18} />
+                          {systemPrompt.trim() && <span className="write-tools-dot" />}
+                          <span className="write-tools-tile-label">Instructions</span>
+                        </button>
+                        <button type="button" role="menuitem" className="write-tools-tile" aria-label={`Open history, ${writeHistoryEntries.length} saved events`} onClick={() => { setHistoryOpen(true); setContextMenuOpen(false); }}>
+                          <HistoryIcon size={18} />
+                          {writeHistoryEntries.length > 0 && <span className="write-tools-badge">{writeHistoryEntries.length}</span>}
+                          <span className="write-tools-tile-label">History</span>
+                        </button>
+                      </div>
+                      <div className="write-tools-divider" />
+                      <div className="write-tools-modes">
+                        <div className="write-tools-mode">
+                          <span className="write-tools-mode-label">Next reply</span>
+                          <div data-tour="write-generation-mode">
+                            <SlidingTabs
+                              className="write-tools-seg"
+                              ariaLabel="Next reply"
+                              options={WRITE_MODE_OPTIONS}
+                              value={writeGenerationMode}
+                              getValue={(option) => option.value}
+                              getLabel={(option) => option.label}
+                              onChange={(mode) => { if (mode !== writeGenerationMode) onToggleWriteGenerationMode(); }}
+                            />
+                          </div>
+                        </div>
+                        <div className="write-tools-mode">
+                          <span className="write-tools-mode-label">Lorebook saving</span>
+                          <div data-tour="write-lorebook-mode">
+                            <SlidingTabs
+                              className="write-tools-seg"
+                              ariaLabel="Lorebook saving"
+                              options={LOREBOOK_SAVING_OPTIONS}
+                              value={settings.lorebook_auto ? "auto" : "manual"}
+                              disabled={isStreaming || lorebookUpdating}
+                              getValue={(option) => option.value}
+                              getLabel={(option) => option.label}
+                              onChange={(mode) => onSetLorebookAuto(mode === "auto")}
+                            />
+                          </div>
+                        </div>
+                        <button type="button" role="menuitem" data-tour="write-lorebook-update" className="write-tools-update" data-busy={lorebookUpdating} disabled={lorebookUpdating || isStreaming} onClick={() => { onUpdateLorebook(); setContextMenuOpen(false); }}>
+                          <RefreshCw size={13} />
+                          {lorebookUpdating ? "Saving story details…" : "Save story details to lorebook"}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

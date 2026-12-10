@@ -100,14 +100,14 @@ export const WRITE_TOUR_STEPS = [
   {
     id: "lorebookMode",
     selector: '[data-tour="write-lorebook-mode"]',
-    body: "This switches between Auto and Manual. On Auto the Lorebook updates itself after every generation. On Manual nothing changes until you press Update Lorebook yourself.",
+    body: "This switches between Auto and Manual. On Auto the Lorebook updates itself after every generation. On Manual nothing changes until you press Save story details yourself.",
     workspaceView: "chapter",
     composerUi: "lorebookMode",
   },
   {
     id: "lorebookUpdate",
     selector: '[data-tour="write-lorebook-update"]',
-    body: "Update Lorebook reads the current chapter and records anything new it finds, adding entries and correcting ones that the story has moved past.",
+    body: "Save story details reads the current chapter and records anything new it finds, adding entries and correcting ones that the story has moved past.",
     workspaceView: "chapter",
     composerUi: "lorebookUpdate",
   },

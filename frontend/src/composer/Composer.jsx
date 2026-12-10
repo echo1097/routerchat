@@ -319,7 +319,7 @@ export function Composer({
                         </button>
                         <button type="button" role="menuitem" className="write-tools-tile" aria-label="Open brainstorm" onClick={() => { onOpenBrainstorm(); setContextMenuOpen(false); }}>
                           <Lightbulb size={18} />
-                          <span className="write-tools-tile-label">Ideas</span>
+                          <span className="write-tools-tile-label">Brainstorm</span>
                         </button>
                         <button type="button" role="menuitem" className="write-tools-tile" aria-label={systemPrompt.trim() ? "Edit system prompt, custom" : "Edit system prompt"} onClick={() => { setSystemPromptOpen(true); setContextMenuOpen(false); }}>
                           <ScrollText size={18} />

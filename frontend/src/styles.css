@@ -3353,3 +3353,179 @@ typography exactly or the swap at the end of a generation shows a seam */
     padding-top: 1rem;
   }
 }
+
+.write-tools-menu {
+  width: 18.5rem;
+  max-width: calc(100vw - 24px);
+  border-radius: 16px;
+  background: #292929;
+  padding: 6px;
+}
+
+.write-tools-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+}
+
+.write-tools-tile {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  height: 64px;
+  border-radius: 12px;
+  color: #d4d4d4;
+  transition: background-color 150ms ease-out, scale 150ms ease-out, color 150ms ease-out;
+}
+
+.write-tools-tile:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5f5f5;
+}
+
+.write-tools-tile:active {
+  scale: 0.95;
+}
+
+.write-tools-tile-label {
+  font-size: 11px;
+  line-height: 14px;
+  color: #a3a3a3;
+}
+
+.write-tools-tile:hover .write-tools-tile-label {
+  color: #d4d4d4;
+}
+
+.write-tools-badge {
+  position: absolute;
+  top: 8px;
+  left: calc(50% + 7px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #3d3d3d;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  color: #e5e5e5;
+  font-variant-numeric: tabular-nums;
+}
+
+.write-tools-dot {
+  position: absolute;
+  top: 12px;
+  left: calc(50% + 8px);
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f5f5f5;
+  box-shadow: 0 0 0 2px #292929;
+}
+
+.write-tools-divider {
+  margin: 4px 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.write-tools-modes {
+  display: grid;
+  gap: 2px;
+  padding: 4px 4px 6px;
+}
+
+.write-tools-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 2px 0 8px;
+}
+
+.write-tools-mode-label {
+  font-size: 13px;
+  color: #a3a3a3;
+  white-space: nowrap;
+}
+
+.write-tools-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.write-tools-seg button {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(245, 245, 245, 0.6);
+  white-space: nowrap;
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1), color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.write-tools-seg button:hover:not([aria-checked="true"]):not(:disabled) {
+  color: #f5f5f5;
+}
+
+.write-tools-seg button[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.13);
+  color: #f5f5f5;
+}
+
+.write-tools-seg button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.write-tools-update {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 4px 2px 0;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  font-size: 12px;
+  font-weight: 500;
+  color: #d4d4d4;
+  transition: background-color 150ms ease-out, scale 150ms ease-out;
+}
+
+.write-tools-update:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  color: #f5f5f5;
+}
+
+.write-tools-update:active:not(:disabled) {
+  scale: 0.97;
+}
+
+.write-tools-update:disabled {
+  cursor: default;
+  color: #8a8a8a;
+}
+
+.write-tools-update[data-busy="true"] svg {
+  animation: write-tools-spin 1s linear infinite;
+}
+
+.write-tools-tile:focus-visible,
+.write-tools-seg button:focus-visible,
+.write-tools-update:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
+}
+
+@keyframes write-tools-spin {
+  to {
+    rotate: 360deg;
+  }
+}

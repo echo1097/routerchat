@@ -8,7 +8,6 @@ from backend.writing.chapterEdits.editErrors import (
     CHAPTER_EDIT_TRUNCATED,
     ChapterEditError,
 )
-from backend.writing.chapterEdits.validateEdits import validateChapterOperation
 
 
 def stripCodeFences(raw: str) -> str:
@@ -284,14 +283,3 @@ def parseChapterEditBatch(raw_output: str) -> dict[str, Any]:
         )
 
     return {"edits": edits, "truncated": False}
-
-
-def parseChapterOperation(raw_output: str) -> dict[str, Any]:
-    #kept for the single edit path, the batch parser is the real entry point now
-    batch = parseChapterEditBatch(raw_output)
-    if len(batch["edits"]) != 1:
-        raise ChapterEditError(
-            CHAPTER_EDIT_INVALID_OPERATION,
-            "expected exactly one chapter edit operation",
-        )
-    return validateChapterOperation(batch["edits"][0])

@@ -1,6 +1,6 @@
 import { CurrentModelGroup } from "./CurrentModelGroup.jsx";
 import { TranscriptionSettings } from "../transcription/TranscriptionSettings.jsx";
-import { X, Check } from "lucide-react";
+import { X, Check, CloudUpload, Download } from "lucide-react";
 import { useState, useRef, useMemo, useEffect } from "react";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
 import { supportsThinking, resolveReasoningEffort, supportsReasoningEffort } from "../modelReasoning.js";
@@ -45,7 +45,7 @@ function prefersReducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function SettingsDrawer({
+export default function SettingsDrawer({
   open,
   onClose,
   keyStatus,
@@ -64,36 +64,14 @@ export function SettingsDrawer({
   settings,
   setSettings,
   defaultModel,
-  generateChatName,
-  hideFreeModels,
-  hideBatchModels,
-  disablePromptCaching,
-  hourPromptCache,
-  nitroMode,
-  cheapestMode,
-  privacyMode,
-  zdrMode,
-  smoothStreaming,
-  showPromptNavigationRail,
+  preferences,
+  onTogglePreference,
   modelLocked,
   onPersist,
   chatSystemPrompt,
   onSaveChatSystemPrompt,
   onModelSelected,
   onSetDefaultModel,
-  onToggleGenerateChatName,
-  onToggleHideFreeModels,
-  onToggleHideBatchModels,
-  onToggleDisablePromptCaching,
-  onToggleHourPromptCache,
-  onToggleNitroMode,
-  onToggleCheapestMode,
-  onTogglePrivacyMode,
-  onToggleZdrMode,
-  onToggleSmoothStreaming,
-  updateChecks,
-  onToggleUpdateChecks,
-  onTogglePromptNavigationRail,
   onExportChats,
   onImportChats,
   onNotify,
@@ -171,13 +149,13 @@ export function SettingsDrawer({
   }, [chats, cloudSearch, chatModels]);
 
   const filteredModels = useMemo(
-    () => searchModels(models, query, { hideFree: hideFreeModels, hideBatch: hideBatchModels }),
-    [hideBatchModels, hideFreeModels, models, query],
+    () => searchModels(models, query, { hideFree: preferences.hide_free_models, hideBatch: preferences.hide_batch_models }),
+    [preferences.hide_batch_models, preferences.hide_free_models, models, query],
   );
 
   const filteredLorebookModels = useMemo(
-    () => searchModels(models, lorebookQuery, { hideFree: hideFreeModels, hideBatch: hideBatchModels }),
-    [hideBatchModels, hideFreeModels, lorebookQuery, models],
+    () => searchModels(models, lorebookQuery, { hideFree: preferences.hide_free_models, hideBatch: preferences.hide_batch_models }),
+    [preferences.hide_batch_models, preferences.hide_free_models, lorebookQuery, models],
   );
 
   const lorebookInherits = !settings.lorebook_model;
@@ -277,11 +255,6 @@ export function SettingsDrawer({
   function updateSetting(next) {
     setSettings((current) => ({ ...current, ...next }));
   }
-
-  useEffect(() => {
-    if (!canThink || reasoningEffort === settings.reasoning_effort) return;
-    commit({ reasoning_effort: reasoningEffort });
-  }, [canThink, models, reasoningEffort, settings.model, settings.reasoning_effort]);
 
   function commit(next) {
     const merged = { ...settings, ...next };
@@ -508,8 +481,8 @@ export function SettingsDrawer({
         description="Don't cache chats and stories to save on repeat tokens"
       >
         <SettingSwitch
-          checked={disablePromptCaching}
-          onChange={onToggleDisablePromptCaching}
+          checked={preferences.disable_prompt_caching}
+          onChange={(value) => onTogglePreference("disable_prompt_caching", value)}
           label="Disable prompt caching"
         />
       </SettingRow>
@@ -518,10 +491,10 @@ export function SettingsDrawer({
         description="Cached prompts last an hour instead of 5 minutes. Saving to the cache costs a bit more, reusing it stays cheap"
       >
         <SettingSwitch
-          checked={hourPromptCache && !disablePromptCaching}
-          onChange={onToggleHourPromptCache}
+          checked={preferences.hour_prompt_cache && !preferences.disable_prompt_caching}
+          onChange={(value) => onTogglePreference("hour_prompt_cache", value)}
           label="Keep cache for 1 hour"
-          disabled={disablePromptCaching}
+          disabled={preferences.disable_prompt_caching}
         />
       </SettingRow>
     </SettingGroup>
@@ -530,15 +503,15 @@ export function SettingsDrawer({
   const routingGroup = (
     <SettingGroup id="settings-group-routing" title="Routing">
       <SettingRow title="Turbo" description={`Prioritize the fastest ${providerName} providers`}>
-        <SettingSwitch checked={nitroMode} onChange={onToggleNitroMode} label="Turbo" />
+        <SettingSwitch checked={preferences.nitro_mode} onChange={(value) => onTogglePreference("nitro_mode", value)} label="Turbo" />
       </SettingRow>
       <SettingRow
         title="Cheapest first"
         description={`Prioritize the lowest priced ${providerName} providers`}
       >
         <SettingSwitch
-          checked={cheapestMode}
-          onChange={onToggleCheapestMode}
+          checked={preferences.cheapest_mode}
+          onChange={(value) => onTogglePreference("cheapest_mode", value)}
           label="Cheapest first"
         />
       </SettingRow>
@@ -553,16 +526,16 @@ export function SettingsDrawer({
       <SettingRow
         title="Privacy mode"
         description={
-          zdrMode
+          preferences.zdr_mode
             ? "Already covered by zero data retention"
             : "Skip providers that may keep your prompts for training"
         }
       >
         <SettingSwitch
-          checked={privacyMode || zdrMode}
-          onChange={onTogglePrivacyMode}
+          checked={preferences.privacy_mode || preferences.zdr_mode}
+          onChange={(value) => onTogglePreference("privacy_mode", value)}
           label="Privacy mode"
-          disabled={zdrMode}
+          disabled={preferences.zdr_mode}
         />
       </SettingRow>
       <SettingRow
@@ -570,8 +543,8 @@ export function SettingsDrawer({
         description="Only use providers that store nothing at all. Fewer models available"
       >
         <SettingSwitch
-          checked={zdrMode}
-          onChange={onToggleZdrMode}
+          checked={preferences.zdr_mode}
+          onChange={(value) => onTogglePreference("zdr_mode", value)}
           label="Zero data retention"
         />
       </SettingRow>
@@ -588,8 +561,8 @@ export function SettingsDrawer({
       {capabilities.freeModels && (
         <SettingRow title="Hide free models" compact>
           <SettingSwitch
-            checked={hideFreeModels}
-            onChange={onToggleHideFreeModels}
+            checked={preferences.hide_free_models}
+            onChange={(value) => onTogglePreference("hide_free_models", value)}
             label="Hide free models"
             small
           />
@@ -597,8 +570,8 @@ export function SettingsDrawer({
       )}
       <SettingRow title="Hide batch models" compact>
         <SettingSwitch
-          checked={hideBatchModels}
-          onChange={onToggleHideBatchModels}
+          checked={preferences.hide_batch_models}
+          onChange={(value) => onTogglePreference("hide_batch_models", value)}
           label="Hide batch models"
           small
         />
@@ -857,8 +830,8 @@ export function SettingsDrawer({
     <SettingGroup id="settings-group-chats" title="Chats">
       <SettingRow title="Generate chat name" description="Let the model name chats">
         <SettingSwitch
-          checked={generateChatName}
-          onChange={onToggleGenerateChatName}
+          checked={preferences.generate_chat_name}
+          onChange={(value) => onTogglePreference("generate_chat_name", value)}
           label="Generate chat name"
         />
       </SettingRow>
@@ -918,15 +891,15 @@ export function SettingsDrawer({
         description="Show a navigation bar for easily navigating long chats"
       >
         <SettingSwitch
-          checked={showPromptNavigationRail}
-          onChange={onTogglePromptNavigationRail}
+          checked={preferences.show_prompt_navigation_rail}
+          onChange={(value) => onTogglePreference("show_prompt_navigation_rail", value)}
           label="Navigation bar"
         />
       </SettingRow>
       <SettingRow title="Smooth text" description="Resolve model responses in a word at a time">
         <SettingSwitch
-          checked={smoothStreaming}
-          onChange={onToggleSmoothStreaming}
+          checked={preferences.smooth_streaming}
+          onChange={(value) => onTogglePreference("smooth_streaming", value)}
           label="Smooth text"
         />
       </SettingRow>
@@ -940,8 +913,8 @@ export function SettingsDrawer({
         description="Look for a new RouterChat release on GitHub each time the app starts. This only shows a dot next to the version number. Nothing is downloaded or installed automatically, and RouterChat never sends usage data."
       >
         <SettingSwitch
-          checked={updateChecks}
-          onChange={onToggleUpdateChecks}
+          checked={preferences.update_checks}
+          onChange={(value) => onTogglePreference("update_checks", value)}
           label="Check for updates"
         />
       </SettingRow>
@@ -1016,7 +989,7 @@ export function SettingsDrawer({
           onClick={exportChats}
           className={secondaryButtonClass}
         >
-          <i className="fi fi-rr-download text-[13px] leading-none" aria-hidden="true" />
+          <Download size={13} aria-hidden="true" />
           {exporting ? "Exporting" : "Export"}
         </button>
         <button
@@ -1025,7 +998,7 @@ export function SettingsDrawer({
           onClick={() => fileInputRef.current?.click()}
           className={secondaryButtonClass}
         >
-          <i className="fi fi-rr-cloud-upload-alt text-[13px] leading-none" aria-hidden="true" />
+          <CloudUpload size={13} aria-hidden="true" />
           {importing ? "Importing" : "Import"}
         </button>
       </div>

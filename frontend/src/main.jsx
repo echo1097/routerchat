@@ -1,10 +1,8 @@
 import {
-  readLocalAppSettings,
   pickOpeningMessage,
   PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
   readLocalChatFolders,
   clearLocalChatFolders,
-  writeLocalAppSettings,
 } from "./localStorage.js";
 import { readPromptDraft, savePromptDraft } from "./promptDraft.js";
 import { lazy, Suspense, useState, useEffect, useRef, useMemo, useCallback } from "react";
@@ -17,6 +15,8 @@ import { useAttachments } from "./attachments/useAttachments.js";
 import { totalAttachmentBytes } from "./attachments/attachmentsApi.js";
 import {
   supportsImageInput,
+  supportsThinking,
+  resolveReasoningEffort,
   requiresThinking,
   effectiveThinkingEnabled,
   reasoningEffortLabel,
@@ -73,14 +73,13 @@ import { PromptNavigationRail } from "./chat/PromptNavigationRail.jsx";
 import { EmptyChatState } from "./chat/EmptyChatState.jsx";
 import { WriteLanding } from "./writing/WriteLanding.jsx";
 import { Composer } from "./composer/Composer.jsx";
-import { SettingsDrawer } from "./settings/SettingsDrawer.jsx";
 import { ConfirmModal } from "./components/ConfirmModal.jsx";
 import { ErrorNotice } from "./components/ErrorNotice.jsx";
 import { liveErrorNotice, requestErrorNotice } from "./components/errorNotice.js";
 import { NewStoryModal } from "./writing/NewStoryModal.jsx";
 import NotificationStack from "./notifications/NotificationStack.jsx";
 import TourOverlay from "./tour/TourOverlay.jsx";
-import { checkForUpdate, clearUpdateCheck } from "./updates/updateCheck.js";
+import { useAppSettings } from "./settings/useAppSettings.js";
 import { TosLoadingScreen, TosUnavailableScreen, TosGateModal } from "./TosGate.jsx";
 import { PairScreen } from "./devices/PairScreen.jsx";
 import { isPhoneBrowser } from "./devices/phoneBrowser.js";
@@ -90,8 +89,9 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
 import "./styles.css";
 
+const SettingsDrawer = lazy(() => import("./settings/SettingsDrawer.jsx"));
+
 function App() {
-  const localAppSettings = readLocalAppSettings();
   const [chats, setChats] = useState([]);
   const [folders, setFolders] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -131,27 +131,7 @@ function App() {
   const [temporaryChat, setTemporaryChat] = useState(false);
   const [tempChatId, setTempChatId] = useState(null);
   const [settings, setSettings] = useState(newSettings);
-  const [chatSystemPrompt, setChatSystemPrompt] = useState("");
-  const [defaultModel, setDefaultModel] = useState(DEFAULT_MODEL);
-  const [generateChatName, setGenerateChatName] = useState(
-    Boolean(localAppSettings.generate_chat_name),
-  );
   const [namingChatId, setNamingChatId] = useState(null);
-  const [hideFreeModels, setHideFreeModels] = useState(Boolean(localAppSettings.hide_free_models));
-  const [hideBatchModels, setHideBatchModels] = useState(Boolean(localAppSettings.hide_batch_models));
-  const [disablePromptCaching, setDisablePromptCaching] = useState(
-    Boolean(localAppSettings.disable_prompt_caching),
-  );
-  const [hourPromptCache, setHourPromptCache] = useState(localAppSettings.hour_prompt_cache !== false);
-  const [updateChecks, setUpdateChecks] = useState(localAppSettings.update_checks !== false);
-  const [nitroMode, setNitroMode] = useState(Boolean(localAppSettings.nitro_mode));
-  const [cheapestMode, setCheapestMode] = useState(Boolean(localAppSettings.cheapest_mode));
-  const [privacyMode, setPrivacyMode] = useState(Boolean(localAppSettings.privacy_mode));
-  const [zdrMode, setZdrMode] = useState(Boolean(localAppSettings.zdr_mode));
-  const [smoothStreaming, setSmoothStreaming] = useState(Boolean(localAppSettings.smooth_streaming));
-  const [showPromptNavigationRail, setShowPromptNavigationRail] = useState(
-    localAppSettings.show_prompt_navigation_rail !== false,
-  );
   const [prompt, setPrompt] = useState(readPromptDraft);
 
   useEffect(() => {
@@ -160,7 +140,8 @@ function App() {
 
   const [openingMessage] = useState(() => pickOpeningMessage());
   const [writingOpeningMessage] = useState(() => pickOpeningMessage("write"));
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Mount on first open, then keep the drawer alive for draft saves and exit transitions.
+  const [settingsOpen, setSettingsOpen] = useState(null);
   const [railOpen, setRailOpen] = useState(false);
   const [chatMode, setChatMode] = useState(() => {
     const route = parseRoute();
@@ -186,6 +167,16 @@ function App() {
   const tour = useTour();
   const writeTour = useTour(WRITE_TOUR_STEPS);
   const { notifications, setStatus, showToast } = useNotifications();
+  const {
+    preferences, updatePreference, loadAppSettings, defaultModel, updateDefaultModel,
+    chatSystemPrompt, saveChatSystemPrompt,
+  } = useAppSettings({ setSettings, setStatus, showToast });
+  const {
+    nitro_mode: nitroMode,
+    hide_free_models: hideFreeModels,
+    hide_batch_models: hideBatchModels,
+    smooth_streaming: smoothStreaming,
+  } = preferences;
   const [chatProviderId, setChatProviderId] = useState(null);
   const [storyProviderId, setStoryProviderId] = useState(null);
   const {
@@ -199,13 +190,6 @@ function App() {
   } = useProviders({
     onError: (error) => setStatus(error.message),
   });
-  const { models, knownModels, fetchModels, fetchKnownModels } = useModels();
-  const chatModels = useMemo(() => [...models, ...knownModels], [models, knownModels]);
-  const keyedProviderIds = providers.filter((provider) => provider.hasKey).map((provider) => provider.id).join(",");
-
-  useEffect(() => {
-    if (keyedProviderIds) fetchKnownModels(keyedProviderIds.split(","));
-  }, [keyedProviderIds, fetchKnownModels]);
   const [tourForceThinking, setTourForceThinking] = useState(false);
   const [tourSampleChatActive, setTourSampleChatActive] = useState(false);
   const abortRef = useRef(null);
@@ -215,12 +199,10 @@ function App() {
   const generateStoryChapterRef = useRef(null);
   const routeRef = useRef(parseRoute());
   const initialRouteHandledRef = useRef(false);
-  const appSettingsLoadedRef = useRef(false);
   const latestChatLoadRef = useRef(0);
   const latestStoryLoadRef = useRef(0);
   const brainstormLoadedStoryIdRef = useRef(null);
   const temporaryTourStoryIdRef = useRef(null);
-  const defaultModelRef = useRef(DEFAULT_MODEL);
   const skipNextStoryAutoloadRef = useRef(false);
   const tempChatIdRef = useRef(null);
   const writeReasoningStartedAtRef = useRef(null);
@@ -503,9 +485,9 @@ function App() {
     setStoryWorkspaceView(nextView);
     setStoryProviderId(story.provider || null);
     setSettings({
-      model: story.model,
-      temperature: story.temperature,
-      max_tokens: story.max_tokens,
+      model: story.model ?? newSettings.model,
+      temperature: story.temperature ?? newSettings.temperature,
+      max_tokens: story.max_tokens ?? newSettings.max_tokens,
       system_prompt: story.system_prompt || "",
       thinking_enabled: Boolean(story.thinking_enabled),
       reasoning_effort: story.reasoning_effort || "medium",
@@ -611,6 +593,9 @@ function App() {
   const currentProviderId = currentProvider.id;
   const usesActiveProvider = currentProviderId === activeProvider.id;
   const currentProviderHasKey = usesActiveProvider ? keyStatus.has_key : Boolean(currentProvider.hasKey);
+  const { models, chatModels, loadModels } = useModels({
+    providers, currentProviderId, usesActiveProvider, setStatus,
+  });
   const earlierAttachmentBytes = activeMessages.reduce(
     (total, message) => total + totalAttachmentBytes(message.attachments),
     0,
@@ -834,143 +819,30 @@ function App() {
     }
   }
 
-  const loadModels = useCallback(async () => {
-    try {
-      const loaded = await fetchModels(usesActiveProvider ? undefined : currentProviderId);
-      if (!loaded) return;
-
-      setSettings((current) => {
-        const currentModel = loaded.find((model) => model.id === current.model);
-        if (
-          currentModel &&
-          (activeChatId ||
-            activeStoryId ||
-            ((!hideFreeModels || !isFreeModel(currentModel)) &&
-              (!hideBatchModels || !isBatchModel(currentModel))))
-        ) {
-          return requiresThinking(loaded, current.model)
-            ? { ...current, thinking_enabled: true }
-            : current;
-        }
-        const selectableModels = loaded.filter(
-          (model) =>
-            (!hideFreeModels || !isFreeModel(model)) &&
-            (!hideBatchModels || !isBatchModel(model)),
-        );
-        const savedDefaultModel = defaultModelRef.current;
-        const fallbackModel = selectableModels.some((model) => model.id === savedDefaultModel)
-          ? savedDefaultModel
-          : selectableModels[0]?.id || loaded[0]?.id || DEFAULT_MODEL;
-        return {
-          ...current,
-          model: fallbackModel,
-          thinking_enabled: requiresThinking(loaded, fallbackModel)
-            ? true
-            : current.thinking_enabled,
-        };
-      });
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }, [activeChatId, activeStoryId, currentProviderId, defaultModel, hideBatchModels, hideFreeModels, usesActiveProvider]);
-
-  const loadAppSettings = useCallback(async () => {
-    try {
-      const payload = await api("/api/settings");
-      const nextDefaultModel = payload.default_model || DEFAULT_MODEL;
-      const nextHideFreeModels =
-        typeof payload.hide_free_models === "boolean"
-          ? payload.hide_free_models
-          : Boolean(readLocalAppSettings().hide_free_models);
-      const nextHideBatchModels =
-        typeof payload.hide_batch_models === "boolean"
-          ? payload.hide_batch_models
-          : Boolean(readLocalAppSettings().hide_batch_models);
-      const nextDisablePromptCaching =
-        typeof payload.disable_prompt_caching === "boolean"
-          ? payload.disable_prompt_caching
-          : Boolean(readLocalAppSettings().disable_prompt_caching);
-      const nextHourPromptCache =
-        typeof payload.hour_prompt_cache === "boolean"
-          ? payload.hour_prompt_cache
-          : readLocalAppSettings().hour_prompt_cache !== false;
-      const nextUpdateChecks =
-        typeof payload.update_checks === "boolean"
-          ? payload.update_checks
-          : readLocalAppSettings().update_checks !== false;
-      const nextGenerateChatName =
-        typeof payload.generate_chat_name === "boolean"
-          ? payload.generate_chat_name
-          : Boolean(readLocalAppSettings().generate_chat_name);
-      const nextNitroMode =
-        typeof payload.nitro_mode === "boolean"
-          ? payload.nitro_mode
-          : Boolean(readLocalAppSettings().nitro_mode);
-      const nextSmoothStreaming =
-        typeof payload.smooth_streaming === "boolean"
-          ? payload.smooth_streaming
-          : Boolean(readLocalAppSettings().smooth_streaming);
-      const nextCheapestMode =
-        typeof payload.cheapest_mode === "boolean"
-          ? payload.cheapest_mode
-          : Boolean(readLocalAppSettings().cheapest_mode);
-      const nextPrivacyMode =
-        typeof payload.privacy_mode === "boolean"
-          ? payload.privacy_mode
-          : Boolean(readLocalAppSettings().privacy_mode);
-      const nextZdrMode =
-        typeof payload.zdr_mode === "boolean"
-          ? payload.zdr_mode
-          : Boolean(readLocalAppSettings().zdr_mode);
-      setDefaultModel(nextDefaultModel);
-      defaultModelRef.current = nextDefaultModel;
-      setGenerateChatName(nextGenerateChatName);
-      setHideFreeModels(nextHideFreeModels);
-      setHideBatchModels(nextHideBatchModels);
-      setDisablePromptCaching(nextDisablePromptCaching);
-      setHourPromptCache(nextHourPromptCache);
-      setUpdateChecks(nextUpdateChecks);
-      if (nextUpdateChecks) checkForUpdate();
-      else clearUpdateCheck();
-      setNitroMode(nextNitroMode);
-      setSmoothStreaming(nextSmoothStreaming);
-      setCheapestMode(nextCheapestMode);
-      setPrivacyMode(nextPrivacyMode);
-      setZdrMode(nextZdrMode);
-      setChatSystemPrompt(typeof payload.chat_system_prompt === "string" ? payload.chat_system_prompt : "");
-      writeLocalAppSettings({
-        generate_chat_name: nextGenerateChatName,
-        hide_free_models: nextHideFreeModels,
-        hide_batch_models: nextHideBatchModels,
-        disable_prompt_caching: nextDisablePromptCaching,
-        hour_prompt_cache: nextHourPromptCache,
-        update_checks: nextUpdateChecks,
-        nitro_mode: nextNitroMode,
-        smooth_streaming: nextSmoothStreaming,
-        cheapest_mode: nextCheapestMode,
-        privacy_mode: nextPrivacyMode,
-        zdr_mode: nextZdrMode,
-      });
-      const applyDefaultModel = !appSettingsLoadedRef.current && parseRoute().page === "home";
-      appSettingsLoadedRef.current = true;
-      setSettings((current) => (
-        applyDefaultModel
-          ? { ...current, model: nextDefaultModel, nitro_mode: nextNitroMode }
-          : { ...current, nitro_mode: nextNitroMode }
-      ));
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }, [activeChatId, activeStoryId]);
+  useEffect(() => {
+    if (!models.length) return;
+    const visible = (model) => (
+      (!hideFreeModels || !isFreeModel(model)) && (!hideBatchModels || !isBatchModel(model))
+    );
+    setSettings((current) => {
+      const selected = models.find((model) => model.id === current.model);
+      let model = current.model;
+      if (!selected || (!activeChatId && !activeStoryId && !visible(selected))) {
+        const preferred = models.find((item) => item.id === defaultModel && visible(item));
+        model = preferred?.id || models.find(visible)?.id || models[0].id || DEFAULT_MODEL;
+      }
+      const thinking = effectiveThinkingEnabled(models, model, current.thinking_enabled);
+      if (model === current.model && thinking === current.thinking_enabled) return current;
+      return { ...current, model, thinking_enabled: thinking };
+    });
+  }, [models, defaultModel, activeChatId, activeStoryId, hideBatchModels, hideFreeModels]);
 
   useEffect(() => {
     loadKeyStatus();
-    loadAppSettings();
-    loadModels();
     loadChats();
     loadFolders();
     loadStories();
-  }, [loadAppSettings, loadChats, loadFolders, loadKeyStatus, loadModels, loadStories]);
+  }, [loadChats, loadFolders, loadKeyStatus, loadStories]);
 
   useEffect(() => {
     if (!isWritingMode || !isEmptyWriting) return;
@@ -1016,9 +888,9 @@ function App() {
     setChatProviderId(chat.provider || null);
     setMessages(nextMessages || []);
     setSettings({
-      model: chat.model,
-      temperature: chat.temperature,
-      max_tokens: chat.max_tokens,
+      model: chat.model ?? newSettings.model,
+      temperature: chat.temperature ?? newSettings.temperature,
+      max_tokens: chat.max_tokens ?? newSettings.max_tokens,
       system_prompt: chat.system_prompt || "",
       thinking_enabled: effectiveThinkingEnabled(
         models, chat.model, Boolean(chat.thinking_enabled),
@@ -1085,6 +957,15 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    if (!supportsThinking(models, settings.model)) return;
+    const effort = resolveReasoningEffort(models, settings.model, settings.reasoning_effort);
+    if (effort === settings.reasoning_effort) return;
+    const next = { ...settings, reasoning_effort: effort };
+    setSettings(next);
+    persistSettings(next);
+  }, [models, settings.model, settings.reasoning_effort]);
+
   async function persistSettings(nextSettings = settings) {
     if (isWritingMode) {
       if (!activeStoryId) return;
@@ -1106,22 +987,6 @@ function App() {
       await loadChats();
     } catch (error) {
       setStatus(error.message);
-    }
-  }
-
-  async function saveChatSystemPrompt(systemPrompt) {
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ chat_system_prompt: systemPrompt }),
-      });
-      if (payload.chat_system_prompt !== systemPrompt) {
-        throw new Error("Chat system prompt did not save. Restart the backend and try again.");
-      }
-      setChatSystemPrompt(payload.chat_system_prompt);
-    } catch (error) {
-      setStatus(error.message);
-      throw error;
     }
   }
 
@@ -1233,262 +1098,6 @@ function App() {
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
-
-  async function updateDefaultModel(modelId) {
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ default_model: modelId }),
-      });
-      const nextDefaultModel = payload.default_model || modelId;
-      setDefaultModel(nextDefaultModel);
-      defaultModelRef.current = nextDefaultModel;
-      if (!activeChatId && !activeStoryId) {
-        setSettings((current) => ({ ...current, model: nextDefaultModel }));
-      }
-      showToast("Default model updated");
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }
-
-  async function updateHideBatchModels(value) {
-    setHideBatchModels(value);
-    writeLocalAppSettings({ hide_batch_models: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ hide_batch_models: value }),
-      });
-      const nextValue =
-        typeof payload.hide_batch_models === "boolean"
-          ? payload.hide_batch_models
-          : value;
-      setHideBatchModels(nextValue);
-      writeLocalAppSettings({ hide_batch_models: nextValue });
-      showToast(value ? "Batch models hidden" : "Batch models shown");
-    } catch (error) {
-      setHideBatchModels(value);
-      writeLocalAppSettings({ hide_batch_models: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateDisablePromptCaching(value) {
-    setDisablePromptCaching(value);
-    writeLocalAppSettings({ disable_prompt_caching: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ disable_prompt_caching: value }),
-      });
-      const nextValue =
-        typeof payload.disable_prompt_caching === "boolean"
-          ? payload.disable_prompt_caching
-          : value;
-      setDisablePromptCaching(nextValue);
-      writeLocalAppSettings({ disable_prompt_caching: nextValue });
-      showToast(value ? "Prompt caching disabled" : "Prompt caching enabled");
-    } catch (error) {
-      setDisablePromptCaching(value);
-      writeLocalAppSettings({ disable_prompt_caching: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateHourPromptCache(value) {
-    setHourPromptCache(value);
-    writeLocalAppSettings({ hour_prompt_cache: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ hour_prompt_cache: value }),
-      });
-      const nextValue =
-        typeof payload.hour_prompt_cache === "boolean"
-          ? payload.hour_prompt_cache
-          : value;
-      setHourPromptCache(nextValue);
-      writeLocalAppSettings({ hour_prompt_cache: nextValue });
-      showToast(value ? "Cache kept for 1 hour" : "Cache kept for 5 minutes");
-    } catch (error) {
-      setHourPromptCache(value);
-      writeLocalAppSettings({ hour_prompt_cache: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateUpdateChecks(value) {
-    setUpdateChecks(value);
-    if (value) checkForUpdate();
-    else clearUpdateCheck();
-    writeLocalAppSettings({ update_checks: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ update_checks: value }),
-      });
-      const nextValue =
-        typeof payload.update_checks === "boolean"
-          ? payload.update_checks
-          : value;
-      setUpdateChecks(nextValue);
-      writeLocalAppSettings({ update_checks: nextValue });
-      showToast(value ? "Update checks enabled" : "Update checks disabled");
-    } catch (error) {
-      setUpdateChecks(value);
-      writeLocalAppSettings({ update_checks: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateHideFreeModels(value) {
-    setHideFreeModels(value);
-    writeLocalAppSettings({ hide_free_models: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ hide_free_models: value }),
-      });
-      const nextValue =
-        typeof payload.hide_free_models === "boolean"
-          ? payload.hide_free_models
-          : value;
-      setHideFreeModels(nextValue);
-      writeLocalAppSettings({ hide_free_models: nextValue });
-      showToast(value ? "Free models hidden" : "Free models shown");
-    } catch (error) {
-      setHideFreeModels(value);
-      writeLocalAppSettings({ hide_free_models: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateGenerateChatName(value) {
-    setGenerateChatName(value);
-    writeLocalAppSettings({ generate_chat_name: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ generate_chat_name: value }),
-      });
-      //an older backend drops unknown fields and still answers 200, so a missing key is a stale server
-      if (typeof payload.generate_chat_name !== "boolean") {
-        setStatus("Saved locally. Restart the server to use generated chat names.");
-        return;
-      }
-      setGenerateChatName(payload.generate_chat_name);
-      writeLocalAppSettings({ generate_chat_name: payload.generate_chat_name });
-      showToast(value ? "Chat names will be generated" : "Chat name generation off");
-    } catch (error) {
-      setGenerateChatName(value);
-      writeLocalAppSettings({ generate_chat_name: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateNitroMode(value) {
-    applyRoutingSettings(null, { nitro: value, cheapest: value ? false : cheapestMode });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ nitro_mode: value }),
-      });
-      applyRoutingSettings(payload, { nitro: value, cheapest: value ? false : cheapestMode });
-      showToast(value ? "Turbo enabled" : "Turbo disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  function applyRoutingSettings(payload, fallback) {
-    const nextNitro =
-      typeof payload?.nitro_mode === "boolean" ? payload.nitro_mode : fallback.nitro;
-    const nextCheapest =
-      typeof payload?.cheapest_mode === "boolean" ? payload.cheapest_mode : fallback.cheapest;
-    setNitroMode(nextNitro);
-    setCheapestMode(nextCheapest);
-    setSettings((current) => ({ ...current, nitro_mode: nextNitro }));
-    writeLocalAppSettings({ nitro_mode: nextNitro, cheapest_mode: nextCheapest });
-  }
-
-  async function updateCheapestMode(value) {
-    //turbo and cheapest are opposite sort orders, so one always wins over the other
-    applyRoutingSettings(null, { nitro: value ? false : nitroMode, cheapest: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ cheapest_mode: value }),
-      });
-      applyRoutingSettings(payload, { nitro: value ? false : nitroMode, cheapest: value });
-      showToast(value ? "Cheapest first enabled" : "Cheapest first disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updatePrivacyMode(value) {
-    setPrivacyMode(value);
-    writeLocalAppSettings({ privacy_mode: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ privacy_mode: value }),
-      });
-      const nextValue =
-        typeof payload.privacy_mode === "boolean" ? payload.privacy_mode : value;
-      setPrivacyMode(nextValue);
-      writeLocalAppSettings({ privacy_mode: nextValue });
-      showToast(value ? "Privacy mode enabled" : "Privacy mode disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateZdrMode(value) {
-    setZdrMode(value);
-    writeLocalAppSettings({ zdr_mode: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ zdr_mode: value }),
-      });
-      const nextValue = typeof payload.zdr_mode === "boolean" ? payload.zdr_mode : value;
-      setZdrMode(nextValue);
-      writeLocalAppSettings({ zdr_mode: nextValue });
-      showToast(value ? "Zero data retention enabled" : "Zero data retention disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateSmoothStreaming(value) {
-    setSmoothStreaming(value);
-    writeLocalAppSettings({ smooth_streaming: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ smooth_streaming: value }),
-      });
-      const nextValue =
-        typeof payload.smooth_streaming === "boolean"
-          ? payload.smooth_streaming
-          : value;
-      setSmoothStreaming(nextValue);
-      writeLocalAppSettings({ smooth_streaming: nextValue });
-      showToast(value ? "Smooth text enabled" : "Smooth text disabled");
-    } catch (error) {
-      setSmoothStreaming(value);
-      writeLocalAppSettings({ smooth_streaming: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  function updatePromptNavigationRail(value) {
-    setShowPromptNavigationRail(value);
-    writeLocalAppSettings({ show_prompt_navigation_rail: value });
-    showToast(value ? "Nav bar shown" : "Nav bar hidden");
-  }
 
   async function createChat({ temporary = false } = {}) {
     const payload = await api("/api/chats", {
@@ -1788,7 +1397,7 @@ function App() {
     let conversationId = null;
     let currentTempMode = false;
     //the name comes from the opening prompt, so a regenerate of that same turn is not a new chat
-    const shouldName = generateChatName && !regenerateMessageId && messages.length === 0;
+    const shouldName = preferences.generate_chat_name && !regenerateMessageId && messages.length === 0;
 
     try {
       const tempMode = temporaryChat && (!activeChatId || activeChatId === tempChatId);
@@ -3461,7 +3070,7 @@ function App() {
             <PromptNavigationRail
               messages={visibleMessages}
               streamRef={streamRef}
-              visible={showPromptNavigationRail}
+              visible={preferences.show_prompt_navigation_rail}
               activeChatId={visibleActiveChatId}
             />
           </>
@@ -3567,59 +3176,41 @@ function App() {
         ))}
       </main>
 
-      <SettingsDrawer
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        keyStatus={keyStatus}
-        onSaveKey={saveKey}
-        onSwitchProvider={switchProvider}
-        provider={activeProvider}
-        providers={providers}
-        conversationProvider={currentProvider}
-        conversationKind={isWritingMode ? "story" : "chat"}
-        onMoveToProvider={isWritingMode && activeStoryId ? moveStoryToActiveProvider : null}
-        chats={chats}
-        activeChatId={activeChatId}
-        models={models}
-        chatModels={chatModels}
-        chatMode={chatMode}
-        settings={settings}
-        setSettings={setSettings}
-        defaultModel={defaultModel}
-        generateChatName={generateChatName}
-        hideFreeModels={hideFreeModels}
-        hideBatchModels={hideBatchModels}
-        disablePromptCaching={disablePromptCaching}
-        hourPromptCache={hourPromptCache}
-        nitroMode={nitroMode}
-        cheapestMode={cheapestMode}
-        privacyMode={privacyMode}
-        zdrMode={zdrMode}
-        smoothStreaming={smoothStreaming}
-        showPromptNavigationRail={showPromptNavigationRail}
-        modelLocked={activeModelLocked}
-        onPersist={persistSettings}
-        chatSystemPrompt={chatSystemPrompt}
-        onSaveChatSystemPrompt={saveChatSystemPrompt}
-        onModelSelected={(name) => showToast(`Model selected: ${name}`)}
-        onSetDefaultModel={updateDefaultModel}
-        onToggleGenerateChatName={updateGenerateChatName}
-        onToggleHideFreeModels={updateHideFreeModels}
-        onToggleHideBatchModels={updateHideBatchModels}
-        onToggleDisablePromptCaching={updateDisablePromptCaching}
-        onToggleHourPromptCache={updateHourPromptCache}
-        onToggleNitroMode={updateNitroMode}
-        onToggleCheapestMode={updateCheapestMode}
-        onTogglePrivacyMode={updatePrivacyMode}
-        onToggleZdrMode={updateZdrMode}
-        onToggleSmoothStreaming={updateSmoothStreaming}
-        updateChecks={updateChecks}
-        onToggleUpdateChecks={updateUpdateChecks}
-        onTogglePromptNavigationRail={updatePromptNavigationRail}
-        onExportChats={exportChats}
-        onImportChats={importChats}
-        onNotify={showToast}
-      />
+      {settingsOpen !== null && (
+        <Suspense fallback={null}>
+          <SettingsDrawer
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            keyStatus={keyStatus}
+            onSaveKey={saveKey}
+            onSwitchProvider={switchProvider}
+            provider={activeProvider}
+            providers={providers}
+            conversationProvider={currentProvider}
+            conversationKind={isWritingMode ? "story" : "chat"}
+            onMoveToProvider={isWritingMode && activeStoryId ? moveStoryToActiveProvider : null}
+            chats={chats}
+            activeChatId={activeChatId}
+            models={models}
+            chatModels={chatModels}
+            chatMode={chatMode}
+            settings={settings}
+            setSettings={setSettings}
+            defaultModel={defaultModel}
+            preferences={preferences}
+            onTogglePreference={updatePreference}
+            modelLocked={activeModelLocked}
+            onPersist={persistSettings}
+            chatSystemPrompt={chatSystemPrompt}
+            onSaveChatSystemPrompt={saveChatSystemPrompt}
+            onModelSelected={(name) => showToast(`Model selected: ${name}`)}
+            onSetDefaultModel={(id) => updateDefaultModel(id, !activeChatId && !activeStoryId)}
+            onExportChats={exportChats}
+            onImportChats={importChats}
+            onNotify={showToast}
+          />
+        </Suspense>
+      )}
       <ConfirmModal
         dialog={confirmDialog}
         onClose={() => {

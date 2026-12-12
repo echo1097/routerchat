@@ -23,6 +23,7 @@ import {
 } from "./modelReasoning.js";
 import { createNavigationCoordinator } from "./writing/navigationCoordinator.js";
 import { createSaveCoordinator } from "./writing/saveCoordinator.js";
+import { useBrainstorm } from "./brainstorm/useBrainstorm.js";
 import { storyApi } from "./writing/storyApi.js";
 import {
   chapterRunTargetsOpenChapter,
@@ -64,7 +65,6 @@ import { cx, CONTROL_MOTION } from "./uiShared.js";
 import { Menu } from "lucide-react";
 import HelpTourButton from "./HelpTourButton.jsx";
 import { TemporaryChatButton, TemporaryChatMarker } from "./chat/TemporaryChatButton.jsx";
-import StoryBrainstorm from "./brainstorm/StoryBrainstorm.jsx";
 import { ContextWindowMeter } from "./components/ContextWindowMeter.jsx";
 import { StoryWorkspace } from "./writing/StoryWorkspace.jsx";
 import { LOREBOOK_PHASE_LABELS } from "./writing/WriteOperationStatus.jsx";
@@ -89,6 +89,7 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
 import "./styles.css";
 
+const StoryBrainstorm = lazy(() => import("./brainstorm/StoryBrainstorm.jsx"));
 const SettingsDrawer = lazy(() => import("./settings/SettingsDrawer.jsx"));
 
 function App() {
@@ -102,11 +103,6 @@ function App() {
   const [chapters, setChapters] = useState([]);
   const [lorebookEntries, setLorebookEntries] = useState([]);
   const [lorebookUpdating, setLorebookUpdating] = useState(false);
-  const [brainstormNodes, setBrainstormNodes] = useState([]);
-  const [brainstormEdges, setBrainstormEdges] = useState([]);
-  const [brainstormViewport, setBrainstormViewport] = useState({ x: 0, y: 0, zoom: 1 });
-  const [brainstormPrompt, setBrainstormPrompt] = useState("");
-  const [latestBrainstormGeneration, setLatestBrainstormGeneration] = useState(null);
   const [activeStoryId, setActiveStoryId] = useState(null);
   const [activeChapterId, setActiveChapterId] = useState(null);
   const [storyWorkspaceView, setStoryWorkspaceView] = useState("chapter");
@@ -114,7 +110,6 @@ function App() {
   const [chapterSaveState, setChapterSaveState] = useState("");
   const [storyGenerationStatus, setStoryGenerationStatus] = useState("");
   const [writeErrorNotice, setWriteErrorNotice] = useState(null);
-  const [brainstormErrorNotice, setBrainstormErrorNotice] = useState(null);
   //true only while a new chapter is streaming prose into the canvas, edit runs never touch it
   const [canvasStreaming, setCanvasStreaming] = useState(false);
   const [writeReasoning, setWriteReasoning] = useState({ text: "", streaming: false, durationMs: null });
@@ -157,7 +152,6 @@ function App() {
 
   useEffect(() => {
     setWriteErrorNotice(null);
-    setBrainstormErrorNotice(null);
   }, [activeStoryId, activeChapterId]);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -201,7 +195,6 @@ function App() {
   const initialRouteHandledRef = useRef(false);
   const latestChatLoadRef = useRef(0);
   const latestStoryLoadRef = useRef(0);
-  const brainstormLoadedStoryIdRef = useRef(null);
   const temporaryTourStoryIdRef = useRef(null);
   const skipNextStoryAutoloadRef = useRef(false);
   const tempChatIdRef = useRef(null);
@@ -210,9 +203,6 @@ function App() {
   const lorebookReasoningStartedAtRef = useRef(null);
   const streamRef = useRef(null);
   const previousRailStateRef = useRef(null);
-  const brainstormViewportTimeoutRef = useRef(null);
-  const brainstormPromptNodeIdRef = useRef(null);
-  const brainstormStreamingRef = useRef(false);
   const chapterContentRef = useRef("");
   const chaptersRef = useRef([]);
   const activeStoryIdRef = useRef(null);
@@ -225,6 +215,11 @@ function App() {
   if (!navigationCoordinatorRef.current) {
     navigationCoordinatorRef.current = createNavigationCoordinator();
   }
+
+  const brainstorm = useBrainstorm({
+    activeStoryId, activeChapterId, activeStoryIdRef, settings, isStreaming, setIsStreaming,
+    abortRef, setStatus, showToast, setConfirmDialog,
+  });
 
   if (!chapterSaveCoordinatorRef.current) {
     chapterSaveCoordinatorRef.current = createSaveCoordinator({
@@ -375,7 +370,6 @@ function App() {
       window.removeEventListener("pagehide", handlePageHide);
       persistPendingChapterDrafts();
       chapterSaveCoordinator.dispose({ abandon: true });
-      window.clearTimeout(brainstormViewportTimeoutRef.current);
     };
   }, []);
 
@@ -461,13 +455,7 @@ function App() {
       : "chapter";
     const nextChapter = chapter || nextChapters.find((item) => item.id === chapterId) || null;
 
-    if (storyId !== activeStoryIdRef.current && brainstormLoadedStoryIdRef.current !== storyId) {
-      brainstormLoadedStoryIdRef.current = null;
-      setBrainstormNodes([]);
-      setBrainstormEdges([]);
-      setBrainstormViewport({ x: 0, y: 0, zoom: 1 });
-      setLatestBrainstormGeneration(null);
-    }
+    if (storyId !== activeStoryIdRef.current) brainstorm.clearUnlessLoaded(storyId);
 
     activeStoryIdRef.current = storyId;
     activeChapterIdRef.current = nextChapter?.id || null;
@@ -500,7 +488,7 @@ function App() {
   }
 
   function hasActiveWriteGeneration() {
-    if (brainstormStreamingRef.current) return true;
+    if (brainstorm.streamingRef.current) return true;
     const status = writeGenerationRunRef.current?.status;
     return ["preparing", "streaming", "applying", "reconciling"].includes(status);
   }
@@ -623,7 +611,7 @@ function App() {
     const contextLimit = getModelContextLimit(selectedModel);
     const latestItemWithUsage = isWritingMode
       ? storyWorkspaceView === "brainstorm"
-        ? latestBrainstormGeneration
+        ? brainstorm.latestGeneration
         : latestStoryGeneration
       : [...activeMessages]
           .reverse()
@@ -649,7 +637,7 @@ function App() {
       isWritingMode && contextTokens === null ? 0 : contextTokens,
       contextLimit,
     );
-  }, [activeMessages, isWritingMode, latestBrainstormGeneration, latestStoryGeneration, models, settings.model, storyWorkspaceView]);
+  }, [activeMessages, isWritingMode, brainstorm.latestGeneration, latestStoryGeneration, models, settings.model, storyWorkspaceView]);
 
   const loadChats = useCallback(async () => {
     const payload = await api("/api/chats");
@@ -757,21 +745,6 @@ function App() {
     });
   }
 
-  async function loadBrainstormBundle(storyId, storyLoadId = null) {
-    const payload = await storyApi.getBrainstorm(storyId);
-    if (storyLoadId !== null) {
-      if (storyLoadId !== latestStoryLoadRef.current || !navigationIntentIsCurrent(storyLoadId)) return null;
-    } else if (activeStoryIdRef.current !== storyId) {
-      return null;
-    }
-    brainstormLoadedStoryIdRef.current = storyId;
-    setBrainstormNodes(payload.nodes || []);
-    setBrainstormEdges(payload.edges || []);
-    setBrainstormViewport(payload.viewport || { x: 0, y: 0, zoom: 1 });
-    setLatestBrainstormGeneration(payload.latest_generation || null);
-    return payload;
-  }
-
   async function loadStoryRoute(route, { replace = false, fromRoute = false } = {}) {
     if (rejectWriteNavigationDuringGeneration()) {
       writeRoute(routeRef.current, { replace: true });
@@ -789,7 +762,7 @@ function App() {
         ? route.workspaceView
         : "chapter";
       if (workspaceView === "brainstorm") {
-        await loadBrainstormBundle(result.story.id, result.loadId);
+        await brainstorm.load(result.story.id, () => navigationIntentIsCurrent(navigationIntent));
       }
       if (!navigationIntentIsCurrent(navigationIntent) || result.loadId !== latestStoryLoadRef.current) return;
       const routeChapterId = route.chapterId ? result.chapter?.id || null : null;
@@ -1037,10 +1010,7 @@ function App() {
     chaptersRef.current = [];
     setChapters([]);
     setLorebookEntries([]);
-    setBrainstormNodes([]);
-    setBrainstormEdges([]);
-    setBrainstormViewport({ x: 0, y: 0, zoom: 1 });
-    setLatestBrainstormGeneration(null);
+    brainstorm.clearUnlessLoaded();
     setLatestStoryGeneration(null);
     setChapterContent("");
     setWriteHistoryEntries([]);
@@ -1967,10 +1937,7 @@ function App() {
             setActiveChapterId(null);
             setChapters([]);
             setLorebookEntries([]);
-            setBrainstormNodes([]);
-            setBrainstormEdges([]);
-            setBrainstormViewport({ x: 0, y: 0, zoom: 1 });
-            setLatestBrainstormGeneration(null);
+            brainstorm.clearUnlessLoaded();
             setLatestStoryGeneration(null);
             setChapterContent("");
             setWriteHistoryEntries([]);
@@ -2245,268 +2212,12 @@ function App() {
     if (!activeStoryId || isStreaming) return;
     try {
       await flushChapterSave(activeStoryId, activeChapterId);
-      const payload = await loadBrainstormBundle(activeStoryId);
+      const payload = await brainstorm.load(activeStoryId);
       if (!payload) return;
       setStoryWorkspaceView("brainstorm");
       writeRoute(storyRoute(activeStoryId, activeChapterId, "brainstorm"));
     } catch (error) {
       setStatus(error.message);
-    }
-  }
-
-  async function updateBrainstormNode(nodeId, changes) {
-    if (!activeStoryId) return;
-    setBrainstormNodes((current) => current.map((node) => (
-      node.id === nodeId
-        ? {
-            ...node,
-            ...changes,
-            position_x: changes.position_x ?? node.position_x,
-            position_y: changes.position_y ?? node.position_y,
-          }
-        : node
-    )));
-    try {
-      const updated = await storyApi.updateBrainstormNode(activeStoryId, nodeId, changes);
-      setBrainstormNodes((current) => current.map((node) => (
-        node.id === updated.id
-          ? {
-              ...node,
-              ...updated,
-              // the row the server hands back knows nothing about the live stream, so dont let it
-              // clobber what we have been accumulating
-              generation_phase: node.generation_phase,
-              reasoning: updated.reasoning ?? node.reasoning,
-            }
-          : node
-      )));
-    } catch (error) {
-      setStatus(error.message);
-      await loadBrainstormBundle(activeStoryId);
-      throw error;
-    }
-  }
-
-  async function deleteBrainstormNode(nodeId, hasDescendants = false, skipConfirm = false) {
-    if (!activeStoryId || isStreaming) return;
-    const nodeType = brainstormNodes.find((node) => node.id === nodeId)?.node_type;
-    const performDelete = async () => {
-      try {
-        const payload = await storyApi.deleteBrainstormNode(
-          activeStoryId,
-          nodeId,
-          hasDescendants,
-        );
-        const deletedIds = new Set(payload.deleted_node_ids || []);
-        setBrainstormNodes((current) => current.filter((node) => !deletedIds.has(node.id)));
-        setBrainstormEdges((current) => current.filter((edge) => (
-          !deletedIds.has(edge.source_node_id) && !deletedIds.has(edge.target_node_id)
-        )));
-        if (!skipConfirm) {
-          showToast(hasDescendants ? "Branch deleted" : `${nodeType === "prompt" ? "Prompt" : "Idea"} deleted`);
-        }
-      } catch (error) {
-        setStatus(error.message);
-        throw error;
-      }
-    };
-
-    if (hasDescendants && !skipConfirm) {
-      setConfirmDialog({
-        title: "Delete brainstorm branch?",
-        body: "This removes the selected card and every prompt and idea descended from it. This cannot be undone.",
-        confirmLabel: "Delete branch",
-        onConfirm: performDelete,
-      });
-      return;
-    }
-    await performDelete();
-  }
-
-  async function tidyBrainstorm() {
-    if (!activeStoryId || isStreaming) return;
-    try {
-      const positions = await storyApi.tidyBrainstorm(activeStoryId);
-      const positionById = new Map(positions.map((item) => [item.id, item]));
-      setBrainstormNodes((current) => current.map((node) => {
-        const position = positionById.get(node.id);
-        return position
-          ? { ...node, position_x: position.position_x, position_y: position.position_y }
-          : node;
-      }));
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }
-
-  function updateBrainstormViewport(viewport) {
-    if (!activeStoryId) return;
-    setBrainstormViewport(viewport);
-    window.clearTimeout(brainstormViewportTimeoutRef.current);
-    brainstormViewportTimeoutRef.current = window.setTimeout(() => {
-      storyApi.updateBrainstormViewport(activeStoryId, viewport).catch((error) => {
-        setStatus(error.message);
-      });
-    }, 350);
-  }
-
-  async function generateBrainstorm(text = brainstormPrompt.trim(), selectedIdeaIds = [], ideaCount = 3) {
-    if (isStreaming || !text || !activeStoryId) return false;
-    const brainstormThinkingEnabled = effectiveThinkingEnabled(
-      models,
-      settings.model,
-      settings.thinking_enabled,
-    );
-    brainstormStreamingRef.current = true;
-    setIsStreaming(true);
-    setStatus("");
-    setBrainstormErrorNotice(null);
-    setBrainstormPrompt("");
-    const abortController = new AbortController();
-    abortRef.current = abortController;
-    let streamError = null;
-    let hasGeneratedIdeas = false;
-
-    try {
-      await storyApi.generateBrainstorm({
-        storyId: activeStoryId,
-        prompt: text,
-        selectedIdeaIds,
-        ideaCount,
-        settings,
-        signal: abortController.signal,
-        onEvent: (event) => {
-          if (event.type === "prompt") {
-            const value = event.value || {};
-            if (value.node) {
-              brainstormPromptNodeIdRef.current = value.node.id;
-              setBrainstormNodes((current) => [
-                ...current.filter((node) => node.id !== value.node.id),
-                {
-                  ...value.node,
-                  generation_phase: value.node.generation_phase || "waiting",
-                  reasoning: value.node.reasoning || "",
-                },
-              ]);
-            }
-            if (Array.isArray(value.edges)) {
-              setBrainstormEdges((current) => [
-                ...current.filter((edge) => !value.edges.some((next) => next.id === edge.id)),
-                ...value.edges,
-              ]);
-            }
-            return;
-          }
-          if (event.type === "reasoning") {
-            const promptNodeId = brainstormPromptNodeIdRef.current;
-            const reasoningValue = String(event.value || "");
-            if (!promptNodeId || !reasoningValue) return;
-            setBrainstormNodes((current) => current.map((node) => (
-              node.id === promptNodeId
-                ? {
-                    ...node,
-                    generation_phase: node.generation_phase === "working"
-                      ? node.generation_phase
-                      : "thinking",
-                    reasoning: `${node.reasoning || ""}${reasoningValue}`,
-                  }
-                : node
-            )));
-            return;
-          }
-          if (event.type === "working") {
-            const promptNodeId = brainstormPromptNodeIdRef.current;
-            if (!promptNodeId) return;
-            setBrainstormNodes((current) => current.map((node) => (
-              node.id === promptNodeId
-                ? { ...node, generation_phase: "working" }
-                : node
-            )));
-            return;
-          }
-          if (event.type === "ideas") {
-            const value = event.value || {};
-            hasGeneratedIdeas = Array.isArray(value.nodes) && value.nodes.some(
-              (node) => node.node_type === "idea",
-            );
-            const promptNodeId = brainstormPromptNodeIdRef.current;
-            setBrainstormNodes((current) => [
-              ...current.map((node) => (
-                node.id === promptNodeId
-                  ? {
-                      ...node,
-                      status: "complete",
-                      generation_phase: "complete",
-                      duration_ms: value.duration_ms,
-                    }
-                  : node
-              )),
-              ...(value.nodes || []),
-            ]);
-            setBrainstormEdges((current) => [...current, ...(value.edges || [])]);
-            return;
-          }
-          if (event.type === "usage") {
-            setLatestBrainstormGeneration(event.value || null);
-            return;
-          }
-          if (event.type === "error") {
-            streamError = liveErrorNotice(event.value, "Brainstorming failed. Try again.");
-          }
-        },
-      });
-      if (abortController.signal.aborted) {
-        setStatus("Brainstorm stopped");
-        return false;
-      }
-      if (streamError) {
-        setBrainstormErrorNotice({ error: streamError, nodeId: brainstormPromptNodeIdRef.current });
-        return false;
-      }
-      if (!hasGeneratedIdeas) {
-        setBrainstormErrorNotice({
-          error: {
-            kind: "incomplete",
-            title: "Ideas didn't finish",
-            message: "Brainstorming ended before any ideas were received. Try again.",
-          },
-          nodeId: brainstormPromptNodeIdRef.current,
-        });
-        return false;
-      }
-
-      showToast("Ideas added");
-      return true;
-    } catch (error) {
-      if (error.name === "AbortError") {
-        setStatus("Brainstorm stopped");
-      } else {
-        setBrainstormErrorNotice({ error: requestErrorNotice(error), nodeId: brainstormPromptNodeIdRef.current });
-      }
-      return false;
-    } finally {
-      const endedPromptNodeId = brainstormPromptNodeIdRef.current;
-      const endedByStop = abortController.signal.aborted;
-      brainstormPromptNodeIdRef.current = null;
-      abortRef.current = null;
-      try {
-        await loadBrainstormBundle(activeStoryId);
-      } catch (error) {
-        setStatus(error.message);
-      }
-      if (endedPromptNodeId && !hasGeneratedIdeas) {
-        setBrainstormNodes((current) => current.map((node) => (
-          node.id === endedPromptNodeId && node.status === "generating"
-            ? {
-                ...node,
-                status: endedByStop ? "cancelled" : "failed",
-                generation_phase: "complete",
-              }
-            : node
-        )));
-      }
-      brainstormStreamingRef.current = false;
-      setIsStreaming(false);
     }
   }
 
@@ -2974,42 +2685,32 @@ function App() {
         <TemporaryChatMarker visible={!isWritingMode && temporaryChat && activeChatId === tempChatId && messages.length > 0} />
 
         {isWritingMode && !showLandingComposer && storyWorkspaceView === "brainstorm" ? (
-          <StoryBrainstorm
-            story={writingStories.find((story) => story.id === activeStoryId)}
-            graphNodes={brainstormNodes}
-            graphEdges={brainstormEdges}
-            viewport={brainstormViewport}
-            prompt={brainstormPrompt}
-            setPrompt={setBrainstormPrompt}
-            isStreaming={isStreaming}
-            disabled={!currentProviderHasKey}
-            modelLabel={promptModelName(models, settings.model)}
-            thinkingEnabled={effectiveThinkingEnabled(
-              models, settings.model, settings.thinking_enabled,
-            )}
-            reasoningRequired={requiresThinking(models, settings.model)}
-            thinkingStateLabel={
-              effectiveThinkingEnabled(models, settings.model, settings.thinking_enabled)
-                ? reasoningEffortLabel(models, settings.model, settings.reasoning_effort)
-                : "Instant"
-            }
-            contextMeter={<ContextWindowMeter info={contextWindowInfo} />}
-            onBack={() => {
-              setStoryWorkspaceView("chapter");
-              writeRoute(storyRoute(activeStoryId, activeChapterId, "chapter"));
-            }}
-            onGenerate={generateBrainstorm}
-            onStop={stopStream}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onToggleThinking={toggleThinking}
-            onUpdateNode={updateBrainstormNode}
-            onDeleteNode={deleteBrainstormNode}
-            onUpdateViewport={updateBrainstormViewport}
-            onTidy={tidyBrainstorm}
-            onConfirm={setConfirmDialog}
-            errorNotice={brainstormErrorNotice}
-            onDismissError={() => setBrainstormErrorNotice(null)}
-          />
+          <Suspense fallback={<div role="status" className="m-auto text-sm text-muted">Loading brainstorm…</div>}>
+            <StoryBrainstorm
+              story={writingStories.find((story) => story.id === activeStoryId)}
+              {...brainstorm.viewProps}
+              isStreaming={isStreaming}
+              disabled={!currentProviderHasKey}
+              modelLabel={promptModelName(models, settings.model)}
+              thinkingEnabled={effectiveThinkingEnabled(
+                models, settings.model, settings.thinking_enabled,
+              )}
+              reasoningRequired={requiresThinking(models, settings.model)}
+              thinkingStateLabel={
+                effectiveThinkingEnabled(models, settings.model, settings.thinking_enabled)
+                  ? reasoningEffortLabel(models, settings.model, settings.reasoning_effort)
+                  : "Instant"
+              }
+              contextMeter={<ContextWindowMeter info={contextWindowInfo} />}
+              onBack={() => {
+                setStoryWorkspaceView("chapter");
+                writeRoute(storyRoute(activeStoryId, activeChapterId, "chapter"));
+              }}
+              onStop={stopStream}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onToggleThinking={toggleThinking}
+            />
+          </Suspense>
         ) : isWritingMode && !showLandingComposer ? (
           <StoryWorkspace
             stories={writingStories}

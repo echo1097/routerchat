@@ -11,7 +11,7 @@ function isConflictError(error) {
     || error?.status === 409;
 }
 
-function conflictError(entry, error) {
+function conflictError(error) {
   if (error instanceof Error) return error;
 
   const nextError = new Error("Chapter changed on the server.");
@@ -20,28 +20,35 @@ function conflictError(entry, error) {
   return nextError;
 }
 
-//a draft only speaks for the chapter while the server has not moved past the revision it was typed against
-function draftIsCurrent(entry) {
-  if (!entry.localDraft) return false;
-  //its own save is on the wire and about to move the revision, so it stays the truth until that lands
-  if (entry.inFlight) return true;
-  if (!entry.confirmedChapter) return true;
-  return Number(entry.localDraft.baseRevision) >= Number(entry.confirmedChapter.revision);
+// Keep one editable draft per chapter. A save holds the draft it started with,
+// so an edit made while it runs can be saved against the returned revision.
+function snapshot(entry) {
+  const { storyId, chapterId, draft, inFlight, confirmedChapter, error } = entry;
+  let state = "saved";
+  if (draft) state = inFlight?.request === draft ? "saving" : "queued";
+  if (error) state = "failed";
+  return {
+    storyId, chapterId, state, confirmedChapter, error,
+    draft: draft && { ...draft },
+    inFlight: inFlight && { ...inFlight.request },
+  };
 }
 
-function snapshotEntry(entry) {
-  return {
-    storyId: entry.storyId,
-    chapterId: entry.chapterId,
-    state: entry.state,
-    draft: draftIsCurrent(entry) ? { ...entry.localDraft } : null,
-    confirmedChapter: entry.confirmedChapter,
-    queued: entry.queuedDraft ? { ...entry.queuedDraft } : null,
-    inFlight: entry.inFlight
-      ? { ...entry.inFlight.request }
-      : null,
-    error: entry.error || null,
-  };
+function clearTimer(entry) {
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  entry.timer = null;
+}
+
+function remember(entry, chapter) {
+  if (chapter && (!entry.confirmedChapter || chapter.revision >= entry.confirmedChapter.revision)) {
+    entry.confirmedChapter = chapter;
+  }
+  // The in-flight request may itself be responsible for a higher server revision.
+  if (!entry.inFlight && entry.draft && entry.draft.baseRevision < entry.confirmedChapter?.revision) {
+    clearTimer(entry);
+    entry.draft = null;
+    entry.error = null;
+  }
 }
 
 export function createSaveCoordinator({
@@ -49,251 +56,123 @@ export function createSaveCoordinator({
   onStateChange = () => {},
   debounceMs = DEFAULT_DEBOUNCE_MS,
 } = {}) {
-  if (typeof saveChapter !== "function") {
-    throw new TypeError("saveChapter must be a function");
-  }
+  if (typeof saveChapter !== "function") throw new TypeError("saveChapter must be a function");
 
   const entries = new Map();
-  let isDisposed = false;
+  let disposed = false;
+
+  function assertUsable() {
+    if (disposed) throw new Error("Save coordinator is disposed.");
+  }
 
   function ensureEntry(storyId, chapterId) {
     const key = makeKey(storyId, chapterId);
-    let entry = entries.get(key);
-    if (!entry) {
-      entry = {
-        key,
-        storyId,
-        chapterId,
-        state: "saved",
-        localDraft: null,
-        supersededDraft: null,
-        confirmedChapter: null,
-        queuedDraft: null,
-        inFlight: null,
-        timer: null,
-        sequence: 0,
-        error: null,
-      };
-      entries.set(key, entry);
+    if (!entries.has(key)) {
+      entries.set(key, {
+        storyId, chapterId, draft: null, confirmedChapter: null,
+        inFlight: null, timer: null, error: null,
+      });
     }
-    return entry;
+    return entries.get(key);
   }
 
   function emit(entry) {
-    onStateChange(snapshotEntry(entry));
+    if (!disposed) onStateChange(snapshot(entry));
   }
 
-  function clearTimer(entry) {
-    if (entry.timer === null) return;
-    clearTimeout(entry.timer);
-    entry.timer = null;
-  }
-
-  //the server already carries whatever this draft was based on, so it stops being the truth. kept on the side rather than dropped so nobody's words are actually destroyed
-  function retireDraft(entry) {
-    if (!entry.localDraft) return;
-    clearTimer(entry);
-    entry.supersededDraft = entry.localDraft;
-    entry.localDraft = null;
-    entry.queuedDraft = null;
-    entry.error = null;
-    entry.state = "saved";
-  }
-
-  function scheduleEntry(entry) {
-    clearTimer(entry);
-    if (!entry.queuedDraft) return;
-
-    entry.timer = setTimeout(() => {
-      entry.timer = null;
-      void startSave(entry).catch(() => {});
-    }, debounceMs);
-  }
-
-  async function startSave(entry) {
-    if (isDisposed) throw new Error("Save coordinator is disposed.");
-    if (entry.inFlight) return entry.inFlight.promise;
-    if (!entry.queuedDraft) return entry.confirmedChapter;
-
-    const request = { ...entry.queuedDraft };
-    entry.queuedDraft = null;
-    entry.inFlight = { request, promise: null };
-    entry.state = "saving";
-    entry.error = null;
-    emit(entry);
-
-    const promise = (async () => {
-      try {
-        const savedChapter = await saveChapter({
+  async function saveDrafts(entry, flight) {
+    try {
+      while (entry.draft) {
+        assertUsable();
+        const request = entry.draft;
+        flight.request = request;
+        emit(entry);
+        const chapter = await saveChapter({
           storyId: entry.storyId,
           chapterId: entry.chapterId,
           content: request.content,
           revision: request.baseRevision,
         });
-
-        entry.confirmedChapter = savedChapter;
-        entry.error = null;
-        entry.inFlight = null;
-
-        //our own save just moved the revision, so carry the live draft forward with it or it would look stale against the chapter it created
-        if (entry.localDraft) entry.localDraft.baseRevision = savedChapter.revision;
-
-        if (entry.queuedDraft) {
-          entry.queuedDraft = {
-            ...entry.queuedDraft,
-            baseRevision: savedChapter.revision,
-          };
-          entry.state = "queued";
-          emit(entry);
-          return startSave(entry);
-        }
-
-        if (entry.localDraft?.content === request.content) {
-          entry.localDraft = null;
-        }
-        entry.state = "saved";
-        emit(entry);
-        return savedChapter;
-      } catch (error) {
-        entry.inFlight = null;
-
-        if (isConflictError(error)) {
-          const nextError = conflictError(entry, error);
-          const serverChapter = error?.chapter
-            || error?.payload?.detail?.chapter
-            || error?.payload?.chapter;
-          if (serverChapter) entry.confirmedChapter = serverChapter;
-          //a 409 means the server moved on without us, so retiring beats re-queueing, which would save this stale text right back over whatever moved it
-          entry.localDraft = entry.localDraft || { ...request };
-          retireDraft(entry);
-          emit(entry);
-          throw nextError;
-        }
-
-        entry.queuedDraft = entry.queuedDraft || request;
-        entry.error = error;
-        entry.state = "failed";
-        emit(entry);
-        throw error;
+        remember(entry, chapter);
+        const superseded = chapter.revision < entry.confirmedChapter.revision;
+        entry.draft = superseded || entry.draft.content === request.content
+          ? null
+          : { ...entry.draft, baseRevision: chapter.revision };
       }
-    })();
-
-    entry.inFlight.promise = promise;
-    return promise;
+      return entry.confirmedChapter;
+    } catch (error) {
+      if (isConflictError(error)) {
+        // A stale retry would overwrite someone else's edit.
+        entry.draft = null;
+        remember(entry, error.chapter || error.payload?.detail?.chapter || error.payload?.chapter);
+        throw conflictError(error);
+      }
+      entry.error = error;
+      throw error;
+    } finally {
+      entry.inFlight = null;
+      emit(entry);
+    }
   }
 
   async function flushEntry(entry) {
     clearTimer(entry);
-    if (entry.state === "failed" && !entry.inFlight) throw entry.error;
-
-    while (entry.inFlight || entry.queuedDraft) {
-      if (entry.inFlight) {
-        await entry.inFlight.promise;
-      } else {
-        await startSave(entry);
-      }
-    }
-
-    if (entry.state === "failed") throw entry.error;
-    return entry.confirmedChapter;
-  }
-
-  function targetEntries(storyId, chapterId) {
-    if (storyId && chapterId) {
-      const entry = entries.get(makeKey(storyId, chapterId));
-      return entry ? [entry] : [];
-    }
-
-    if (storyId) {
-      return [...entries.values()].filter((entry) => entry.storyId === storyId);
-    }
-
-    return [...entries.values()];
-  }
-
-  function assertUsable() {
-    if (isDisposed) throw new Error("Save coordinator is disposed.");
+    if (!entry.draft) return entry.confirmedChapter;
+    if (entry.inFlight) return entry.inFlight.promise;
+    // An explicit flush also retries a transient failure. Conflicts clear the
+    // stale draft, so they can never be resubmitted by a second click.
+    entry.error = null;
+    const flight = {};
+    entry.inFlight = flight;
+    flight.promise = saveDrafts(entry, flight);
+    return flight.promise;
   }
 
   return {
     queueDraft(storyId, chapterId, content, baseRevision = 0) {
       assertUsable();
       const entry = ensureEntry(storyId, chapterId);
-      const draft = {
-        content,
-        baseRevision,
-        sequence: entry.sequence + 1,
-      };
-      entry.sequence = draft.sequence;
-      entry.localDraft = { content, baseRevision };
-      entry.queuedDraft = draft;
+      entry.draft = { content, baseRevision };
       entry.error = null;
-      entry.state = "queued";
-      scheduleEntry(entry);
-      emit(entry);
-      return snapshotEntry(entry);
-    },
-
-    schedule(storyId, chapterId) {
-      assertUsable();
-      const entry = ensureEntry(storyId, chapterId);
-      scheduleEntry(entry);
+      clearTimer(entry);
+      if (!entry.inFlight) {
+        entry.timer = setTimeout(() => {
+          void flushEntry(entry).catch(() => {});
+        }, debounceMs);
+      }
       emit(entry);
     },
 
     async flush(storyId, chapterId) {
       assertUsable();
+      if (storyId && chapterId) {
+        const entry = entries.get(makeKey(storyId, chapterId));
+        return entry ? flushEntry(entry) : null;
+      }
       const results = [];
-      for (const entry of targetEntries(storyId, chapterId)) {
-        results.push(await flushEntry(entry));
+      for (const entry of entries.values()) {
+        if (!storyId || entry.storyId === storyId) results.push(await flushEntry(entry));
       }
-      return storyId && chapterId ? results[0] || null : results;
-    },
-
-    async retry(storyId, chapterId) {
-      assertUsable();
-      const entry = ensureEntry(storyId, chapterId);
-      if (!entry.queuedDraft && entry.localDraft) {
-        entry.queuedDraft = {
-          ...entry.localDraft,
-          sequence: entry.sequence + 1,
-        };
-        entry.sequence += 1;
-      }
-      if (!entry.queuedDraft) return entry.confirmedChapter;
-      entry.state = "queued";
-      entry.error = null;
-      emit(entry);
-      return flushEntry(entry);
-    },
-
-    cancelTimer(storyId, chapterId) {
-      const entry = entries.get(makeKey(storyId, chapterId));
-      if (entry) clearTimer(entry);
+      return results;
     },
 
     rememberServerChapter(chapter) {
       if (!chapter?.story_id || !chapter?.id) return chapter;
       const entry = ensureEntry(chapter.story_id, chapter.id);
-      if (
-        !entry.confirmedChapter
-        || Number(chapter.revision) >= Number(entry.confirmedChapter.revision)
-      ) {
-        entry.confirmedChapter = chapter;
-        if (!draftIsCurrent(entry)) retireDraft(entry);
-        emit(entry);
-      }
+      const draft = entry.draft;
+      remember(entry, chapter);
+      // The caller renders the server list in bulk. Only notify for a retired draft.
+      if (draft && !entry.draft) emit(entry);
       return entry.confirmedChapter;
     },
 
     getState(storyId, chapterId) {
       const entry = entries.get(makeKey(storyId, chapterId));
-      return entry ? snapshotEntry(entry) : null;
+      return entry ? snapshot(entry) : null;
     },
 
     getDraft(storyId, chapterId) {
-      const entry = entries.get(makeKey(storyId, chapterId));
-      return entry && draftIsCurrent(entry) ? entry.localDraft.content : null;
+      return entries.get(makeKey(storyId, chapterId))?.draft?.content ?? null;
     },
 
     getConfirmedChapter(storyId, chapterId) {
@@ -302,27 +181,16 @@ export function createSaveCoordinator({
 
     getPendingDrafts() {
       return [...entries.values()]
-        .filter((entry) => draftIsCurrent(entry) && (entry.queuedDraft || entry.inFlight))
-        .map((entry) => ({
-          storyId: entry.storyId,
-          chapterId: entry.chapterId,
-          content: entry.localDraft.content,
-          baseRevision: entry.localDraft.baseRevision,
-        }));
+        .filter((entry) => entry.draft)
+        .map(({ storyId, chapterId, draft }) => ({ storyId, chapterId, ...draft }));
     },
 
     dispose({ abandon = false } = {}) {
-      const hasPendingWork = [...entries.values()].some(
-        (entry) => entry.queuedDraft || entry.inFlight,
-      );
-      if (hasPendingWork && !abandon) return false;
-
+      if (!abandon && [...entries.values()].some((entry) => entry.draft)) return false;
+      disposed = true;
       for (const entry of entries.values()) clearTimer(entry);
-      isDisposed = true;
-      if (abandon) entries.clear();
+      entries.clear();
       return true;
     },
   };
 }
-
-export { makeKey as chapterSaveKey };

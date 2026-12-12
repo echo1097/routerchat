@@ -45,7 +45,12 @@ from backend.writing.storyMessages import (
     effectiveGenerationMode,
     markStoryCachePoints,
 )
-from backend.stories.storyQueries import getChapter, getStoryLorebookAuto, settleGeneration
+from backend.stories.storyQueries import (
+    getChapter,
+    getStoryLorebookAuto,
+    settleGeneration,
+    updateChapterColumnsAtRevision,
+)
 from backend.stories.storyRows import (
     insertChapterHistoryEntry,
     rowToChapter,
@@ -187,6 +192,14 @@ async def streamStoryGeneration(
                 cost=cost,
             )
 
+    def saveGeneratedContent(conn: sqlite3.Connection, content: str, now: str) -> bool:
+        result = updateChapterColumnsAtRevision(
+            conn,
+            ["content = ?", "word_count = ?", "updated_at = ?"],
+            [content, wordCount(content), now, chapter_id, story_id, base_revision],
+        )
+        return result.rowcount == 1
+
     def revisionConflictEvent(conn: sqlite3.Connection) -> dict[str, Any]:
         currentChapter = getChapter(conn, story_id, chapter_id)
         return {
@@ -315,23 +328,7 @@ async def streamStoryGeneration(
                             edit_batch,
                             partial=True,
                         )
-                        nextContent = operation_result["content"]
-                        result = conn.execute(
-                            """
-                            UPDATE chapters
-                            SET content = ?, word_count = ?, revision = revision + 1, updated_at = ?
-                            WHERE id = ? AND story_id = ? AND revision = ?
-                            """,
-                            (
-                                nextContent,
-                                wordCount(nextContent),
-                                now,
-                                chapter_id,
-                                story_id,
-                                base_revision,
-                            ),
-                        )
-                        if result.rowcount != 1:
+                        if not saveGeneratedContent(conn, operation_result["content"], now):
                             error_event = revisionConflictEvent(conn)
                             error_text = CHAPTER_REVISION_CONFLICT
                         else:
@@ -366,23 +363,7 @@ async def streamStoryGeneration(
                     error_text = f"{exc.code}: {exc.message}"
             elif content and generation_mode != "edit" and (stream_completed or append_truncated):
                 operation_result = appendChapterText(current_content, content)
-                nextContent = operation_result["content"]
-                result = conn.execute(
-                    """
-                    UPDATE chapters
-                    SET content = ?, word_count = ?, revision = revision + 1, updated_at = ?
-                    WHERE id = ? AND story_id = ? AND revision = ?
-                    """,
-                    (
-                        nextContent,
-                        wordCount(nextContent),
-                        now,
-                        chapter_id,
-                        story_id,
-                        base_revision,
-                    ),
-                )
-                if result.rowcount == 1:
+                if saveGeneratedContent(conn, operation_result["content"], now):
                     savedChapter = getChapter(conn, story_id, chapter_id)
                     chapter_update_event = {
                         "chapter": rowToChapter(savedChapter),

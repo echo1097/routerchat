@@ -1,3 +1,4 @@
+import sqlite3
 import uuid
 from typing import Any
 
@@ -49,36 +50,42 @@ def listStoriesRoute() -> dict[str, Any]:
     }
 
 
+def insertNewStory(
+    conn: sqlite3.Connection, payload: StoryCreateRequest, story_id: str, now: str
+) -> None:
+    provider = getActiveProvider()
+    model = payload.model or provider.defaultModelId()
+    insertStory(
+        conn,
+        (
+            story_id,
+            payload.title.strip() or "New story",
+            payload.author,
+            payload.language,
+            payload.synopsis,
+            model,
+            provider.id,
+            payload.system_prompt,
+            payload.temperature,
+            payload.max_tokens,
+            int(payload.thinking_enabled),
+            payload.reasoning_effort,
+            int(payload.temporary),
+            int(payload.lorebook_auto),
+            payload.lorebook_model,
+            int(payload.lorebook_retry),
+            now,
+            now,
+        ),
+    )
+
+
 @router.post("/api/stories")
 def createStory(payload: StoryCreateRequest) -> dict[str, Any]:
     now = utcNow()
     story_id = str(uuid.uuid4())
-    provider = getActiveProvider()
-    model = payload.model or provider.defaultModelId()
     with getDb() as conn:
-        insertStory(
-            conn,
-            (
-                story_id,
-                payload.title.strip() or "New story",
-                payload.author,
-                payload.language,
-                payload.synopsis,
-                model,
-                provider.id,
-                payload.system_prompt,
-                payload.temperature,
-                payload.max_tokens,
-                int(payload.thinking_enabled),
-                payload.reasoning_effort,
-                int(payload.temporary),
-                int(payload.lorebook_auto),
-                payload.lorebook_model,
-                int(payload.lorebook_retry),
-                now,
-                now,
-            ),
-        )
+        insertNewStory(conn, payload, story_id, now)
         row = getStory(conn, story_id)
     return {"story": rowToStory(row)}
 
@@ -90,35 +97,11 @@ def createStoryWithInitialChapter(
     now = utcNow()
     story_id = str(uuid.uuid4())
     chapter_id = str(uuid.uuid4())
-    provider = getActiveProvider()
-    model = payload.model or provider.defaultModelId()
     initial_chapter = payload.initial_chapter
     content = initial_chapter.content
 
     with getDb() as conn:
-        insertStory(
-            conn,
-            (
-                story_id,
-                payload.title.strip() or "New story",
-                payload.author,
-                payload.language,
-                payload.synopsis,
-                model,
-                provider.id,
-                payload.system_prompt,
-                payload.temperature,
-                payload.max_tokens,
-                int(payload.thinking_enabled),
-                payload.reasoning_effort,
-                int(payload.temporary),
-                int(payload.lorebook_auto),
-                payload.lorebook_model,
-                int(payload.lorebook_retry),
-                now,
-                now,
-            ),
-        )
+        insertNewStory(conn, payload, story_id, now)
         insertChapter(
             conn,
             (

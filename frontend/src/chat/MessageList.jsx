@@ -1,17 +1,19 @@
 import { cx, CONTROL_MOTION, FADE_MOTION } from "../uiShared.js";
-import { useState, useRef, useEffect, memo } from "react";
+import { lazy, Suspense, useState, useRef, useEffect, memo } from "react";
 import { formatInteger, formatCost, formatThoughtDuration } from "../textFormatting.js";
-import { ChevronDown, Copy, Pencil, Trash2, RefreshCw } from "lucide-react";
+import { ChevronDown, Copy, Pencil, Trash2, RefreshCw, Info, X } from "lucide-react";
 import { StatusLabel } from "../components/StatusLabel.jsx";
 import ThinkingContent from "../ThinkingContent.jsx";
 import { uncitedSources } from "../websearch/citations.js";
+import { useRafScroller } from "../streamScroll.js";
 import { useStreamReveal } from "../streamingText.js";
 import AttachmentChips from "../attachments/AttachmentChips.jsx";
-import { MarkdownContent } from "./MarkdownContent.jsx";
 import SourcePills from "../websearch/SourcePills.jsx";
 import { EmptyChatState } from "./EmptyChatState.jsx";
 import { ErrorNotice } from "../components/ErrorNotice.jsx";
 import { savedErrorNotice } from "../components/errorNotice.js";
+
+const MarkdownContent = lazy(() => import("./MarkdownContent.jsx"));
 
 function AssistantActionButton({ label, children, ...props }) {
   return (
@@ -114,10 +116,10 @@ function ResponseInfoButton({ message }) {
       >
         <span className="t-icon-swap response-info-icon" data-state={open ? "b" : "a"}>
           <span className="t-icon" data-icon="a" aria-hidden="true">
-            <i className="fi fi-rc-info" />
+            <Info size={15} aria-hidden="true" />
           </span>
           <span className="t-icon" data-icon="b" aria-hidden="true">
-            <i className="fi fi-br-cross-small" />
+            <X size={15} aria-hidden="true" />
           </span>
         </span>
       </button>
@@ -413,9 +415,11 @@ const MessageItem = memo(function MessageItem({
           <p className="mb-2 text-sm text-muted">Unsaved reply</p>
         )}
         {message.content ? (
-          <MarkdownContent streaming={revealing} settledRef={settledRef}>
-            {visibleContent}
-          </MarkdownContent>
+          <Suspense fallback={visibleContent}>
+            <MarkdownContent streaming={revealing} settledRef={settledRef}>
+              {visibleContent}
+            </MarkdownContent>
+          </Suspense>
         ) : null}
       </div>
       {message.content && !streaming && !revealing && (
@@ -459,10 +463,6 @@ export function MessageList({
   reasoningDurations,
   searchingMessageId,
   streamRef,
-  onScroll,
-  onWheel,
-  onTouchStart,
-  onTouchMove,
   onCopy,
   onRegenerate,
   onOpenSettings,
@@ -472,17 +472,34 @@ export function MessageList({
   onReloadChat,
 }) {
   const lastMessageId = messages[messages.length - 1]?.id;
+  const contentRef = useRef(null);
+  const {
+    markUserScroll, markWheelIntent, markTouchStart, markTouchMove, startFollowing, scrollToBottom,
+  } = useRafScroller(streamRef);
+
+  useEffect(startFollowing, [activeChatId, startFollowing]);
+  useEffect(() => {
+    if (streamingMessageId) startFollowing();
+  }, [streamingMessageId, startFollowing]);
+
+  // Follow the rendered height, including late Markdown and smooth text reveals.
+  // The scroller pauses this when the reader scrolls away from the bottom.
+  useEffect(() => {
+    const observer = new ResizeObserver(() => scrollToBottom());
+    observer.observe(contentRef.current);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
 
   return (
     <section
       ref={streamRef}
-      onScroll={onScroll}
-      onWheel={onWheel}
-      onTouchStart={onTouchStart}
-      onTouchMove={onTouchMove}
+      onScroll={markUserScroll}
+      onWheel={markWheelIntent}
+      onTouchStart={markTouchStart}
+      onTouchMove={markTouchMove}
       className="min-h-0 overflow-y-auto overscroll-contain px-4 py-8 sm:px-8 lg:px-10"
     >
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+      <div ref={contentRef} className="mx-auto flex w-full max-w-4xl flex-col gap-8">
         {!activeChatId && messages.length === 0 ? (
           <EmptyChatState />
         ) : (

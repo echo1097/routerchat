@@ -7,7 +7,7 @@ import {
   writeLocalAppSettings,
 } from "./localStorage.js";
 import { readPromptDraft, savePromptDraft } from "./promptDraft.js";
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { newSettings, DEFAULT_MODEL } from "./settings/settingsDefaults.js";
 import { parseRoute, storyRoute, routePath, chatRoute } from "./routing.js";
 import { useTour } from "./tour/useTour.js";
@@ -24,7 +24,6 @@ import {
 import { createNavigationCoordinator } from "./writing/navigationCoordinator.js";
 import { createSaveCoordinator } from "./writing/saveCoordinator.js";
 import { storyApi } from "./writing/storyApi.js";
-import { useRafScroller } from "./streamScroll.js";
 import {
   chapterRunTargetsOpenChapter,
   loadSettledGeneration,
@@ -46,7 +45,7 @@ import {
   isBatchModel,
   promptModelName,
 } from "./modelFormatting.js";
-import { api, responseError, responseErrorDetail } from "./api.js";
+import { api, responseErrorDetail } from "./api.js";
 import { useProviders } from "./providers/useProviders.js";
 import { useModels } from "./providers/useModels.js";
 import { exportFileName, shortTitle, storyExportFileName } from "./textFormatting.js";
@@ -56,6 +55,7 @@ import {
   repairTimeline as repairTimelineStream,
   updateLorebookStream,
 } from "./lorebook/lorebookApi.js";
+import { useChatStream } from "./chat/useChatStream.js";
 import { useFileDrop } from "./attachments/useFileDrop.js";
 import { StoryRail } from "./sidebar/StoryRail.jsx";
 import { ConversationRail } from "./sidebar/ConversationRail.jsx";
@@ -76,7 +76,7 @@ import { Composer } from "./composer/Composer.jsx";
 import { SettingsDrawer } from "./settings/SettingsDrawer.jsx";
 import { ConfirmModal } from "./components/ConfirmModal.jsx";
 import { ErrorNotice } from "./components/ErrorNotice.jsx";
-import { liveErrorNotice } from "./components/errorNotice.js";
+import { liveErrorNotice, requestErrorNotice } from "./components/errorNotice.js";
 import { NewStoryModal } from "./writing/NewStoryModal.jsx";
 import NotificationStack from "./notifications/NotificationStack.jsx";
 import TourOverlay from "./tour/TourOverlay.jsx";
@@ -180,10 +180,6 @@ function App() {
   }, [activeStoryId, activeChapterId]);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [streamingMessageId, setStreamingMessageId] = useState(null);
-  const [reasoningStreamingMessageId, setReasoningStreamingMessageId] = useState(null);
-  const [searchingMessageId, setSearchingMessageId] = useState(null);
-  const [reasoningDurations, setReasoningDurations] = useState({});
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [newStoryDialogOpen, setNewStoryDialogOpen] = useState(false);
   const [temporaryTourStory, setTemporaryTourStory] = useState(null);
@@ -227,7 +223,6 @@ function App() {
   const defaultModelRef = useRef(DEFAULT_MODEL);
   const skipNextStoryAutoloadRef = useRef(false);
   const tempChatIdRef = useRef(null);
-  const reasoningStartedAtRef = useRef({});
   const writeReasoningStartedAtRef = useRef(null);
   const writeReasoningStreamingRef = useRef(false);
   const lorebookReasoningStartedAtRef = useRef(null);
@@ -402,17 +397,8 @@ function App() {
     };
   }, []);
 
-  const {
-    isNearBottom,
-    markUserScroll,
-    markWheelIntent,
-    markTouchStart,
-    markTouchMove,
-    scrollToBottom,
-    startFollowing,
-    followRef,
-  } =
-    useRafScroller(streamRef);
+  const { streamState, startChatStream, readChatStream, finishChatStream, showChatError } =
+    useChatStream(setMessages);
 
   useEffect(() => {
     tempChatIdRef.current = tempChatId;
@@ -985,10 +971,6 @@ function App() {
     loadFolders();
     loadStories();
   }, [loadAppSettings, loadChats, loadFolders, loadKeyStatus, loadModels, loadStories]);
-
-  useEffect(() => {
-    scrollToBottom(true);
-  }, [activeChatId, activeStoryId, activeChapterId, scrollToBottom]);
 
   useEffect(() => {
     if (!isWritingMode || !isEmptyWriting) return;
@@ -1795,182 +1777,6 @@ function App() {
     }
   }
 
-  async function readStream(response, assistantId, savedAssistantId = assistantId, setMessageList = setMessages) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = "";
-    const smoothBuffers = { content: "", reasoning: "" };
-    let smoothFrame = null;
-    let streamError = null;
-
-    function applyStreamText(nextContent, nextReasoning) {
-      if (!nextContent && !nextReasoning) return;
-      setMessageList((current) =>
-        current.map((message) => {
-          if (message.id !== assistantId) return message;
-          return {
-            ...message,
-            content: nextContent
-              ? `${message.content || ""}${nextContent}`
-              : message.content,
-            reasoning: nextReasoning
-              ? `${message.reasoning || ""}${nextReasoning}`
-              : message.reasoning,
-          };
-        }),
-      );
-      scrollToBottom();
-    }
-
-    function flushSmoothBuffers() {
-      smoothFrame = null;
-      const nextContent = smoothBuffers.content;
-      const nextReasoning = smoothBuffers.reasoning;
-      smoothBuffers.content = "";
-      smoothBuffers.reasoning = "";
-      applyStreamText(nextContent, nextReasoning);
-    }
-
-    function queueSmoothText(type, value) {
-      smoothBuffers[type] += value;
-      if (smoothFrame) return;
-      smoothFrame = window.requestAnimationFrame(flushSmoothBuffers);
-    }
-
-    function flushNow() {
-      if (smoothFrame) {
-        window.cancelAnimationFrame(smoothFrame);
-        smoothFrame = null;
-      }
-      flushSmoothBuffers();
-    }
-
-    function startReasoningTimer() {
-      if (!reasoningStartedAtRef.current[assistantId]) {
-        reasoningStartedAtRef.current[assistantId] = performance.now();
-      }
-    }
-
-    function finishReasoningTimer() {
-      const startedAt = reasoningStartedAtRef.current[assistantId];
-      if (!startedAt) return;
-      const durationMs = performance.now() - startedAt;
-      delete reasoningStartedAtRef.current[assistantId];
-      setReasoningDurations((current) => ({
-        ...current,
-        [assistantId]: durationMs,
-        [savedAssistantId]: durationMs,
-      }));
-    }
-
-    function clearReasoningStreaming() {
-      finishReasoningTimer();
-      setReasoningStreamingMessageId((current) =>
-        current === assistantId ? null : current,
-      );
-    }
-
-    function clearSearching() {
-      setSearchingMessageId((current) => (current === assistantId ? null : current));
-    }
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        followRef.current = followRef.current && isNearBottom();
-        buffered += decoder.decode(value, { stream: true });
-        const lines = buffered.split("\n");
-        buffered = lines.pop() || "";
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let event;
-          try {
-            event = JSON.parse(line);
-          } catch {
-            event = { type: "content", value: line };
-          }
-          if (event.type === "usage") {
-            clearReasoningStreaming();
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId ? { ...message, ...(event.value || {}) } : message,
-              ),
-            );
-            continue;
-          }
-          if (event.type === "sources") {
-            const foundSources = event.value || [];
-            setMessageList((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? { ...message, sources: foundSources }
-                  : message,
-              ),
-            );
-            continue;
-          }
-          if (event.type === "reasoning") {
-            clearSearching();
-            startReasoningTimer();
-            setReasoningStreamingMessageId(assistantId);
-            queueSmoothText("reasoning", String(event.value || ""));
-            continue;
-          }
-          if (event.type === "error") {
-            streamError = liveErrorNotice(event.value);
-            continue;
-          }
-          clearSearching();
-          clearReasoningStreaming();
-          queueSmoothText("content", String(event.value || ""));
-        }
-      }
-      if (buffered.trim()) {
-        clearReasoningStreaming();
-        queueSmoothText("content", buffered);
-      }
-    } finally {
-      flushNow();
-      clearSearching();
-      clearReasoningStreaming();
-      if (streamError) {
-        showChatError(assistantId, streamError, setMessageList);
-      }
-    }
-
-    return streamError;
-  }
-
-  function showChatError(assistantId, errorNotice, setMessageList = setMessages) {
-    setMessageList((current) =>
-      current.map((message) =>
-        message.id === assistantId ? { ...message, errorNotice } : message,
-      ),
-    );
-  }
-
-  function requestErrorNotice(error) {
-    if (error.code === "chat_revision_conflict") {
-      return liveErrorNotice(error.payload?.detail);
-    }
-    if (error instanceof TypeError) {
-      return {
-        kind: "unknown",
-        title: "Couldn't reach RouterChat",
-        message: "The RouterChat backend isn't responding. Make sure it's running, then try again.",
-      };
-    }
-    if (isAuthRequired(error.code)) {
-      return { kind: "unknown", title: "This device isn't authorized", message: error.message };
-    }
-    if (error.status === 401) {
-      return { kind: "badKey", title: "API key missing", message: error.message };
-    }
-    return liveErrorNotice(error.message);
-  }
-
   async function sendMessage(text = prompt.trim(), regenerateMessageId = null) {
     const sentAttachmentIds = regenerateMessageId ? [] : promptAttachments.attachmentIds();
     const sentAttachments = regenerateMessageId ? [] : promptAttachments.attachments;
@@ -2012,14 +1818,7 @@ function App() {
         created_at: new Date().toISOString(),
       };
 
-      startFollowing();
-      setStreamingMessageId(assistantId);
-      setSearchingMessageId(settings.web_search_enabled ? assistantId : null);
-      setReasoningDurations((current) => {
-        const next = { ...current };
-        delete next[assistantId];
-        return next;
-      });
+      startChatStream(assistantId, settings.web_search_enabled);
       setMessages((current) =>
         shouldAddUser
           ? [...current, userMessage, assistantMessage]
@@ -2042,21 +1841,12 @@ function App() {
         }),
       });
 
-      if (!response.ok || !response.body) {
-        throw await responseError(response);
-      }
-
-      const savedAssistantId = response.headers.get("X-Assistant-Message-Id") || assistantId;
-      const streamError = await readStream(response, assistantId, savedAssistantId, setMessages);
+      const streamError = await readChatStream(response, assistantId);
       if (streamError && (regenerateMessageId || streamError.kind === "chatConflict")) {
         return;
       }
-      if (tempMode) {
-        await loadChat(conversationId, { replace: true });
-      } else {
-        await loadChats();
-        await loadChat(conversationId, { replace: true });
-      }
+      if (!tempMode) await loadChats();
+      await loadChat(conversationId, { replace: true });
       if (shouldName && !streamError) {
         await nameChat(conversationId, tempMode);
       }
@@ -2065,12 +1855,8 @@ function App() {
         setStatus("Response stopped");
         if (conversationId) {
           await new Promise((resolve) => setTimeout(resolve, 100));
-          if (!currentTempMode) {
-            await loadChats();
-            await loadChat(conversationId, { replace: true });
-          } else {
-            await loadChat(conversationId, { replace: true });
-          }
+          if (!currentTempMode) await loadChats();
+          await loadChat(conversationId, { replace: true });
         }
       } else if (currentAssistantId) {
         showChatError(currentAssistantId, requestErrorNotice(error));
@@ -2079,12 +1865,7 @@ function App() {
       }
     } finally {
       setIsStreaming(false);
-      setStreamingMessageId(null);
-      setReasoningStreamingMessageId(null);
-      setSearchingMessageId(null);
-      if (currentAssistantId) {
-        delete reasoningStartedAtRef.current[currentAssistantId];
-      }
+      finishChatStream();
       abortRef.current = null;
       //a stopped or failed run never reaches the naming call, so the lock has to lift here too
       setNamingChatId(null);
@@ -3665,16 +3446,9 @@ function App() {
             <MessageList
               messages={visibleMessages}
               activeChatId={visibleActiveChatId}
-              streamingMessageId={streamingMessageId}
+              {...streamState}
               smoothStreaming={smoothStreaming}
-              reasoningStreamingMessageId={reasoningStreamingMessageId}
-              searchingMessageId={searchingMessageId}
-              reasoningDurations={reasoningDurations}
               streamRef={streamRef}
-              onScroll={markUserScroll}
-              onWheel={markWheelIntent}
-              onTouchStart={markTouchStart}
-              onTouchMove={markTouchMove}
               onCopy={copyMessage}
               onRegenerate={regenerate}
               onOpenSettings={() => setSettingsOpen(true)}

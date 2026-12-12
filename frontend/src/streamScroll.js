@@ -8,12 +8,6 @@ export function useRafScroller(streamRef, followThreshold = 120) {
   const touchYRef = useRef(null);
   const lastScrollTopRef = useRef(null);
 
-  const isNearBottom = useCallback(() => {
-    const node = streamRef.current;
-    if (!node) return true;
-    return node.scrollHeight - node.scrollTop - node.clientHeight < followThreshold;
-  }, [followThreshold, streamRef]);
-
   const cancelScrollFrame = useCallback(() => {
     if (!rafRef.current) return;
     cancelAnimationFrame(rafRef.current);
@@ -29,15 +23,16 @@ export function useRafScroller(streamRef, followThreshold = 120) {
     const node = streamRef.current;
     if (!node) return;
 
-    const lastScrollTop = lastScrollTopRef.current;
-    const movedUp = typeof lastScrollTop === "number" && node.scrollTop < lastScrollTop - 1;
-    if (movedUp) {
+    const gap = node.scrollHeight - node.scrollTop - node.clientHeight;
+    const lastTop = lastScrollTopRef.current;
+    // When content shrinks, the browser can lower scrollTop while still at the bottom.
+    if (lastTop !== null && node.scrollTop < lastTop - 1 && gap > 1) {
       followRef.current = false;
-    } else if (isNearBottom()) {
+    } else if (gap < followThreshold) {
       followRef.current = true;
     }
     lastScrollTopRef.current = node.scrollTop;
-  }, [isNearBottom, streamRef]);
+  }, [followThreshold, streamRef]);
 
   const markWheelIntent = useCallback(
     (event) => {
@@ -90,13 +85,11 @@ export function useRafScroller(streamRef, followThreshold = 120) {
   );
 
   return {
-    isNearBottom,
     markUserScroll,
     markWheelIntent,
     markTouchStart,
     markTouchMove,
     scrollToBottom,
     startFollowing,
-    followRef,
   };
 }

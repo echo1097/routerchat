@@ -46,3 +46,40 @@ export async function responseErrorDetail(response) {
   const error = await responseError(response);
   return error.message;
 }
+
+// NDJSON records can span chunks, including the bytes of a single UTF-8 character.
+export async function readEventStream(response, onEvent, { allowText = false } = {}) {
+  if (!response.ok || !response.body) throw await responseError(response);
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+
+  function readLine(line) {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch (error) {
+      if (!allowText) throw error;
+      event = { type: "content", value: line };
+    }
+    onEvent(event);
+  }
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffered + decoder.decode(value, { stream: true })).split("\n");
+      buffered = lines.pop();
+      lines.forEach(readLine);
+    }
+    readLine(buffered + decoder.decode());
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -50,9 +50,12 @@ import { api, responseError, responseErrorDetail } from "./api.js";
 import { useProviders } from "./providers/useProviders.js";
 import { useModels } from "./providers/useModels.js";
 import { exportFileName, shortTitle, storyExportFileName } from "./textFormatting.js";
-import { updateLorebookStream } from "./lorebook/lorebookUpdateApi.js";
-import { repairLorebook as repairLorebookStream } from "./lorebook/repairLorebookApi.js";
-import { generateLorebookEntry as generateLorebookEntryStream } from "./lorebook/generateEntryApi.js";
+import {
+  generateLorebookEntry as generateLorebookEntryStream,
+  repairLorebook as repairLorebookStream,
+  repairTimeline as repairTimelineStream,
+  updateLorebookStream,
+} from "./lorebook/lorebookApi.js";
 import { useFileDrop } from "./attachments/useFileDrop.js";
 import { StoryRail } from "./sidebar/StoryRail.jsx";
 import { ConversationRail } from "./sidebar/ConversationRail.jsx";
@@ -2769,7 +2772,7 @@ function App() {
     try {
       setLorebookUpdating(true);
       setStatus("");
-      const result = await storyApi.repairTimeline({
+      const result = await repairTimelineStream({
         storyId: activeStoryId,
         currentTimeline,
         onEvent,

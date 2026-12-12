@@ -1,6 +1,5 @@
 import {
   pickOpeningMessage,
-  PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
   readLocalChatFolders,
   clearLocalChatFolders,
 } from "./localStorage.js";
@@ -21,9 +20,8 @@ import {
   effectiveThinkingEnabled,
   reasoningEffortLabel,
 } from "./modelReasoning.js";
-import { createNavigationCoordinator } from "./writing/navigationCoordinator.js";
-import { createSaveCoordinator } from "./writing/saveCoordinator.js";
 import { useBrainstorm } from "./brainstorm/useBrainstorm.js";
+import { useChapterDrafts } from "./writing/useChapterDrafts.js";
 import { storyApi } from "./writing/storyApi.js";
 import {
   chapterRunTargetsOpenChapter,
@@ -106,7 +104,7 @@ function App() {
   const [activeStoryId, setActiveStoryId] = useState(null);
   const [activeChapterId, setActiveChapterId] = useState(null);
   const [storyWorkspaceView, setStoryWorkspaceView] = useState("chapter");
-  const [chapterContent, setChapterContent] = useState("");
+  const [chapterContent, setCanvasContent] = useState("");
   const [chapterSaveState, setChapterSaveState] = useState("");
   const [storyGenerationStatus, setStoryGenerationStatus] = useState("");
   const [writeErrorNotice, setWriteErrorNotice] = useState(null);
@@ -193,8 +191,7 @@ function App() {
   const generateStoryChapterRef = useRef(null);
   const routeRef = useRef(parseRoute());
   const initialRouteHandledRef = useRef(false);
-  const latestChatLoadRef = useRef(0);
-  const latestStoryLoadRef = useRef(0);
+  const navigationRef = useRef(0);
   const temporaryTourStoryIdRef = useRef(null);
   const skipNextStoryAutoloadRef = useRef(false);
   const tempChatIdRef = useRef(null);
@@ -207,150 +204,20 @@ function App() {
   const chaptersRef = useRef([]);
   const activeStoryIdRef = useRef(null);
   const activeChapterIdRef = useRef(null);
-  const chapterCanvasScrollPositionsRef = useRef(new Map());
   const storyWorkspaceViewRef = useRef("chapter");
-  const navigationCoordinatorRef = useRef(null);
-  const chapterSaveCoordinatorRef = useRef(null);
-
-  if (!navigationCoordinatorRef.current) {
-    navigationCoordinatorRef.current = createNavigationCoordinator();
-  }
+  const {
+    chapterSaveCoordinator, mergeServerChapters, updateChapterMetadata,
+    chapterCanvasScrollPosition, rememberChapterCanvasScroll,
+  } = useChapterDrafts({ activeStoryIdRef, activeChapterIdRef, setChapters, setChapterSaveState, setStatus });
 
   const brainstorm = useBrainstorm({
     activeStoryId, activeChapterId, activeStoryIdRef, settings, isStreaming, setIsStreaming,
     abortRef, setStatus, showToast, setConfirmDialog,
   });
 
-  if (!chapterSaveCoordinatorRef.current) {
-    chapterSaveCoordinatorRef.current = createSaveCoordinator({
-      saveChapter: ({ storyId, chapterId, content, revision }) => (
-        storyApi.saveChapterContent(storyId, chapterId, content, revision)
-      ),
-      onStateChange: (snapshot) => {
-        if (snapshot.confirmedChapter) {
-          setChapters((current) => current.map((chapter) => {
-            if (chapter.id !== snapshot.chapterId) return chapter;
-            const nextChapter = snapshot.confirmedChapter;
-            if (!snapshot.draft) return nextChapter;
-            const draftContent = snapshot.draft.content;
-            return {
-              ...nextChapter,
-              content: draftContent,
-              word_count: draftContent.trim() ? draftContent.trim().split(/\s+/).length : 0,
-            };
-          }));
-        }
-
-        if (
-          snapshot.storyId !== activeStoryIdRef.current
-          || snapshot.chapterId !== activeChapterIdRef.current
-        ) return;
-
-        const labels = {
-          queued: "Saving",
-          saving: "Saving",
-          saved: "Saved",
-          failed: "Save failed",
-        };
-        setChapterSaveState(labels[snapshot.state] || "");
-        if (snapshot.state === "failed" && snapshot.error) {
-          setStatus(snapshot.error.message);
-        }
-      },
-    });
-  }
-
-  const chapterSaveCoordinator = chapterSaveCoordinatorRef.current;
-
-  function chapterCanvasScrollKey(storyId, chapterId) {
-    return `${storyId}/${chapterId}`;
-  }
-
-  function chapterCanvasScrollPosition(storyId, chapterId) {
-    if (!storyId || !chapterId) return 0;
-    return chapterCanvasScrollPositionsRef.current.get(
-      chapterCanvasScrollKey(storyId, chapterId),
-    ) || 0;
-  }
-
-  function rememberChapterCanvasScroll(storyId, chapterId, scrollTop) {
-    if (!storyId || !chapterId || !Number.isFinite(scrollTop)) return;
-    chapterCanvasScrollPositionsRef.current.set(
-      chapterCanvasScrollKey(storyId, chapterId),
-      scrollTop,
-    );
-  }
-
-  function persistPendingChapterDrafts() {
-    const pendingDrafts = chapterSaveCoordinator.getPendingDrafts();
-    try {
-      if (pendingDrafts.length > 0) {
-        window.sessionStorage.setItem(
-          PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
-          JSON.stringify(pendingDrafts),
-        );
-      } else {
-        window.sessionStorage.removeItem(PENDING_CHAPTER_DRAFTS_STORAGE_KEY);
-      }
-    } catch {
-      //storage can be unavailable in private browser modes and thats fine
-    }
-  }
-
-  function restorePendingChapterDrafts(nextChapters) {
-    let storedDrafts = [];
-    try {
-      storedDrafts = JSON.parse(
-        window.sessionStorage.getItem(PENDING_CHAPTER_DRAFTS_STORAGE_KEY) || "[]",
-      );
-    } catch {
-      storedDrafts = [];
-    }
-
-    if (!Array.isArray(storedDrafts) || storedDrafts.length === 0) return;
-
-    const restoredKeys = new Set();
-    for (const draft of storedDrafts) {
-      const chapter = nextChapters.find(
-        (item) => item.id === draft.chapterId && item.story_id === draft.storyId,
-      );
-      if (!chapter) continue;
-
-      chapterSaveCoordinator.rememberServerChapter(chapter);
-      const key = `${draft.storyId}/${draft.chapterId}`;
-      const draftBaseRevision = Number.isInteger(draft.baseRevision)
-        ? draft.baseRevision
-        : chapter.revision;
-      //a stored draft the server has already moved past is not worth restoring, it would only fight whatever moved it
-      const draftIsStale = Number(draftBaseRevision) < Number(chapter.revision);
-      if (!chapterSaveCoordinator.getDraft(draft.storyId, draft.chapterId) && !draftIsStale) {
-        if (chapter.content !== draft.content) {
-          chapterSaveCoordinator.queueDraft(
-            draft.storyId,
-            draft.chapterId,
-            String(draft.content || ""),
-            draftBaseRevision,
-          );
-        }
-      }
-      restoredKeys.add(key);
-    }
-
-    const remainingDrafts = storedDrafts.filter(
-      (draft) => !restoredKeys.has(`${draft.storyId}/${draft.chapterId}`),
-    );
-    try {
-      if (remainingDrafts.length > 0) {
-        window.sessionStorage.setItem(
-          PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
-          JSON.stringify(remainingDrafts),
-        );
-      } else {
-        window.sessionStorage.removeItem(PENDING_CHAPTER_DRAFTS_STORAGE_KEY);
-      }
-    } catch {
-      //storage can be unavailable in private browser modes and thats fine
-    }
+  function setChapterContent(content) {
+    chapterContentRef.current = content;
+    setCanvasContent(content);
   }
 
   useEffect(() => {
@@ -359,19 +226,6 @@ function App() {
     chaptersRef.current = chapters;
     storyWorkspaceViewRef.current = storyWorkspaceView;
   }, [activeStoryId, activeChapterId, chapters, storyWorkspaceView]);
-
-  useEffect(() => {
-    function handlePageHide() {
-      persistPendingChapterDrafts();
-    }
-
-    window.addEventListener("pagehide", handlePageHide);
-    return () => {
-      window.removeEventListener("pagehide", handlePageHide);
-      persistPendingChapterDrafts();
-      chapterSaveCoordinator.dispose({ abandon: true });
-    };
-  }, []);
 
   const { streamState, startChatStream, readChatStream, finishChatStream, showChatError } =
     useChatStream(setMessages);
@@ -437,40 +291,42 @@ function App() {
     window.history[replace ? "replaceState" : "pushState"]({ route }, "", nextPath);
   }
 
-  function beginNavigationIntent() {
-    return navigationCoordinatorRef.current.begin();
+  // A newer selection supersedes all pending chat, story and chapter loads.
+  function beginNavigation() {
+    const intent = ++navigationRef.current;
+    return () => intent === navigationRef.current;
   }
 
-  function navigationIntentIsCurrent(intentId) {
-    return navigationCoordinatorRef.current.isCurrent(intentId);
-  }
-
-  function currentNavigationIntent() {
-    return navigationCoordinatorRef.current.current();
-  }
-
-  function setCommittedWriteSelection({ storyId, chapterId, workspaceView, chapters: nextChapters, lorebook, generation, story, chapter }) {
-    const nextView = ["lorebook", "brainstorm"].includes(workspaceView)
-      ? workspaceView
-      : "chapter";
-    const nextChapter = chapter || nextChapters.find((item) => item.id === chapterId) || null;
-
-    if (storyId !== activeStoryIdRef.current) brainstorm.clearUnlessLoaded(storyId);
-
-    activeStoryIdRef.current = storyId;
-    activeChapterIdRef.current = nextChapter?.id || null;
-    storyWorkspaceViewRef.current = nextView;
+  function commitChapterSelection(nextChapters, chapter, view = "chapter") {
+    const content = chapter?.content || "";
     chaptersRef.current = nextChapters;
-    setActiveStoryId(storyId);
+    activeChapterIdRef.current = chapter?.id || null;
+    storyWorkspaceViewRef.current = view;
     setChapters(nextChapters);
-    setLorebookEntries(lorebook || []);
-    setLatestStoryGeneration(generation || null);
-    setActiveChapterId(nextChapter?.id || null);
-    setChapterContent(nextChapter?.content || "");
-    setWriteHistoryEntries(nextChapter?.history || []);
-    chapterContentRef.current = nextChapter?.content || "";
+    setActiveChapterId(chapter?.id || null);
+    setStoryWorkspaceView(view);
+    setChapterContent(content);
+    setWriteHistoryEntries(chapter?.history || []);
     setChapterSaveState("");
-    setStoryWorkspaceView(nextView);
+  }
+
+  function clearStory() {
+    activeStoryIdRef.current = null;
+    setActiveStoryId(null);
+    setStoryProviderId(null);
+    commitChapterSelection([], null);
+    setLorebookEntries([]);
+    setLatestStoryGeneration(null);
+    brainstorm.clearUnlessLoaded();
+  }
+
+  function commitStoryBundle({ story, chapters, chapter, lorebook, generation }, view = "chapter") {
+    if (story.id !== activeStoryIdRef.current) brainstorm.clearUnlessLoaded(story.id);
+    activeStoryIdRef.current = story.id;
+    setActiveStoryId(story.id);
+    commitChapterSelection(chapters, chapter, view);
+    setLorebookEntries(lorebook);
+    setLatestStoryGeneration(generation);
     setStoryProviderId(story.provider || null);
     setSettings({
       model: story.model ?? newSettings.model,
@@ -501,7 +357,7 @@ function App() {
 
   function generationRunOwnsVisibleWorkspace(run) {
     return writeGenerationRunRef.current === run
-      && run.navigationIntent === currentNavigationIntent()
+      && run.navigationIntent === navigationRef.current
       && activeStoryIdRef.current === run.storyId;
   }
 
@@ -514,7 +370,7 @@ function App() {
   }
 
   async function reconcileGenerationRun(run) {
-    if (run.navigationIntent !== currentNavigationIntent()) return;
+    if (run.navigationIntent !== navigationRef.current) return;
     const payload = await loadSettledGeneration(run, {
       getStatus: (currentRun) => storyApi.getGenerationStatus(currentRun),
       getStory: (storyId) => storyApi.getStory(storyId),
@@ -522,10 +378,9 @@ function App() {
     });
     if (!payload) return;
     const nextChapters = payload.chapters || [];
-    nextChapters.forEach((chapter) => chapterSaveCoordinator.rememberServerChapter(chapter));
 
     if (activeStoryIdRef.current !== run.storyId) return;
-    const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
+    const visibleChapters = mergeServerChapters(nextChapters);
     setChapters(visibleChapters);
     setLorebookEntries(payload.lorebook || []);
     setLatestStoryGeneration(payload.latest_generation || null);
@@ -535,32 +390,29 @@ function App() {
     if (!targetChapter) return;
     setChapterContent(targetChapter.content || "");
     setWriteHistoryEntries(targetChapter.history || []);
-    chapterContentRef.current = targetChapter.content || "";
   }
 
-  async function closeTempForRouteChange(nextRoute, navigationIntent = null) {
+  async function closeTempForRouteChange(nextRoute) {
     const currentRoute = routeRef.current;
     const chatId = tempChatIdRef.current;
     if (currentRoute?.page !== "temp" || !chatId) return;
     if (nextRoute?.page === "temp" && nextRoute.chatId === chatId) return;
     await closeTemporaryChat(chatId);
-    if (navigationIntent !== null && !navigationIntentIsCurrent(navigationIntent)) return false;
-    return true;
   }
 
   async function navigateToChat(chat, { replace = false } = {}) {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     const nextRoute = chatRoute(chat);
     try {
       await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
     } catch (error) {
       setStatus(error.message);
       return;
     }
-    await closeTempForRouteChange(nextRoute, navigationIntent);
-    if (!navigationIntentIsCurrent(navigationIntent)) return;
+    await closeTempForRouteChange(nextRoute);
+    if (!isCurrent()) return;
     writeRoute(nextRoute, { replace });
     setChatMode("chat");
   }
@@ -680,69 +532,24 @@ function App() {
     }
   }, []);
 
-  function chapterWithCoordinatorState(chapter) {
-    const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
-      chapter.story_id,
-      chapter.id,
-    ) || chapter;
-    const draftContent = chapterSaveCoordinator.getDraft(chapter.story_id, chapter.id);
-    if (draftContent === null) return confirmedChapter;
-
-    return {
-      ...confirmedChapter,
-      content: draftContent,
-      word_count: draftContent.trim() ? draftContent.trim().split(/\s+/).length : 0,
-    };
-  }
-
-  async function loadStoryBundle(storyId, preferredChapterId = null, options = {}) {
-    const navigationIntent = options.navigationIntent ?? beginNavigationIntent();
-    const loadId = navigationIntent;
-    latestStoryLoadRef.current = loadId;
+  async function loadStoryBundle(storyId, preferredChapterId, isCurrent, requirePreferredChapter = false) {
     await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-
-    if (!navigationIntentIsCurrent(navigationIntent)) return null;
-
+    if (!isCurrent()) return null;
     const payload = await storyApi.getStory(storyId);
-    if (!navigationIntentIsCurrent(navigationIntent) || loadId !== latestStoryLoadRef.current) return null;
-    const nextStory = payload.story;
+    if (!isCurrent()) return null;
     const nextChapters = payload.chapters || [];
-    nextChapters.forEach((chapter) => chapterSaveCoordinator.rememberServerChapter(chapter));
-    restorePendingChapterDrafts(nextChapters);
-    const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
-    const nextLorebook = payload.lorebook || [];
-    const nextGeneration = payload.latest_generation || null;
-    const preferredChapter = visibleChapters.find((chapter) => chapter.id === preferredChapterId);
-    if (options.requirePreferredChapter && preferredChapterId && !preferredChapter) {
+    const visibleChapters = mergeServerChapters(nextChapters, { restoreDrafts: true });
+    const preferred = visibleChapters.find((chapter) => chapter.id === preferredChapterId);
+    if (requirePreferredChapter && preferredChapterId && !preferred) {
       throw new Error("Chapter not found.");
     }
-    const nextChapter =
-      preferredChapter ||
-      visibleChapters[0] ||
-      null;
-
     return {
-      story: nextStory,
+      story: payload.story,
       chapters: visibleChapters,
-      chapter: nextChapter,
-      lorebook: nextLorebook,
-      generation: nextGeneration,
-      loadId,
-      navigationIntent,
+      chapter: preferred || visibleChapters[0] || null,
+      lorebook: payload.lorebook || [],
+      generation: payload.latest_generation || null,
     };
-  }
-
-  function commitStoryBundle(result, workspaceView = "chapter") {
-    setCommittedWriteSelection({
-      storyId: result.story.id,
-      chapterId: result.chapter?.id || null,
-      workspaceView,
-      chapters: result.chapters,
-      lorebook: result.lorebook,
-      generation: result.generation,
-      story: result.story,
-      chapter: result.chapter,
-    });
   }
 
   async function loadStoryRoute(route, { replace = false, fromRoute = false } = {}) {
@@ -750,39 +557,26 @@ function App() {
       writeRoute(routeRef.current, { replace: true });
       return;
     }
-    const navigationIntent = beginNavigationIntent();
-    const expectedLoadId = navigationIntent;
+    const isCurrent = beginNavigation();
     try {
-      const result = await loadStoryBundle(route.storyId, route.chapterId, {
-        requirePreferredChapter: Boolean(route.chapterId),
-        navigationIntent,
-      });
+      const result = await loadStoryBundle(route.storyId, route.chapterId, isCurrent, true);
       if (!result) return;
       const workspaceView = ["lorebook", "brainstorm"].includes(route.workspaceView)
         ? route.workspaceView
         : "chapter";
       if (workspaceView === "brainstorm") {
-        await brainstorm.load(result.story.id, () => navigationIntentIsCurrent(navigationIntent));
+        await brainstorm.load(result.story.id, isCurrent);
       }
-      if (!navigationIntentIsCurrent(navigationIntent) || result.loadId !== latestStoryLoadRef.current) return;
+      if (!isCurrent()) return;
       const routeChapterId = route.chapterId ? result.chapter?.id || null : null;
       const nextRoute = storyRoute(result.story.id, routeChapterId, workspaceView);
-      await closeTempForRouteChange(nextRoute, navigationIntent);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
-      setCommittedWriteSelection({
-        storyId: result.story.id,
-        chapterId: result.chapter?.id || null,
-        workspaceView,
-        chapters: result.chapters,
-        lorebook: result.lorebook,
-        generation: result.generation,
-        story: result.story,
-        chapter: result.chapter,
-      });
+      await closeTempForRouteChange(nextRoute);
+      if (!isCurrent()) return;
+      commitStoryBundle(result, workspaceView);
       writeRoute(nextRoute, { replace: replace || fromRoute });
       setChatMode("write");
     } catch (error) {
-      if (!navigationIntentIsCurrent(navigationIntent) || expectedLoadId !== latestStoryLoadRef.current) return;
+      if (!isCurrent()) return;
       if (fromRoute) {
         skipNextStoryAutoloadRef.current = true;
         await resetChat({ replace: true, mode: "write" });
@@ -830,25 +624,15 @@ function App() {
       skipNextStoryAutoloadRef.current = false;
       return;
     }
-    const navigationIntent = beginNavigationIntent();
-    void loadStoryBundle(stories[0].id, null, { navigationIntent }).then((result) => {
-      if (!result) return;
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
-      setCommittedWriteSelection({
-        storyId: result.story.id,
-        chapterId: result.chapter?.id || null,
-        workspaceView: "chapter",
-        chapters: result.chapters,
-        lorebook: result.lorebook,
-        generation: result.generation,
-        story: result.story,
-        chapter: result.chapter,
-      });
+    const isCurrent = beginNavigation();
+    void loadStoryBundle(stories[0].id, null, isCurrent).then((result) => {
+      if (!result || !isCurrent()) return;
+      commitStoryBundle(result);
       writeRoute(storyRoute(result.story.id, null, "chapter"), {
         replace: true,
       });
     }).catch((error) => {
-      setStatus(error.message);
+      if (isCurrent()) setStatus(error.message);
     });
   }, [activeStoryId, isWritingMode, stories]);
 
@@ -906,22 +690,20 @@ function App() {
       writeRoute(routeRef.current, { replace: true });
       return;
     }
-    const navigationIntent = beginNavigationIntent();
-    const loadId = latestChatLoadRef.current + 1;
-    latestChatLoadRef.current = loadId;
+    const isCurrent = beginNavigation();
     try {
       await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       const payload = await api(`/api/chats/${chatId}`);
-      if (loadId !== latestChatLoadRef.current || !navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       const nextRoute = chatRoute(payload.chat);
-      await closeTempForRouteChange(nextRoute, navigationIntent);
-      if (loadId !== latestChatLoadRef.current || !navigationIntentIsCurrent(navigationIntent)) return;
+      await closeTempForRouteChange(nextRoute);
+      if (!isCurrent()) return;
       writeRoute(nextRoute, { replace: replace || fromRoute });
       setChatMode("chat");
       applyChat(payload.chat, payload.messages || []);
     } catch (error) {
-      if (loadId !== latestChatLoadRef.current || !navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       if (fromRoute) {
         await resetChat({ replace: true });
       } else {
@@ -981,20 +763,20 @@ function App() {
 
   async function resetChat({ replace = false, mode = chatMode } = {}) {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     const nextMode = mode === "write" ? "write" : "chat";
     const nextRoute = { page: "home", mode: nextMode };
     try {
       await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
     } catch (error) {
       //a conflict now settles itself in the coordinator, the chapter is already back in sync so only a real failure earns a label
       if (error.code !== "chapter_revision_conflict") setChapterSaveState("Save failed");
       setStatus(error.message);
       return;
     }
-    await closeTempForRouteChange(nextRoute, navigationIntent);
-    if (!navigationIntentIsCurrent(navigationIntent)) return;
+    await closeTempForRouteChange(nextRoute);
+    if (!isCurrent()) return;
     writeRoute(nextRoute, { replace });
     setChatMode(nextMode);
     setActiveChatId(null);
@@ -1002,23 +784,9 @@ function App() {
     setTempChatId(null);
     setMessages([]);
     chatRevisionRef.current = null;
-    setActiveStoryId(null);
-    setActiveChapterId(null);
-    activeStoryIdRef.current = null;
-    activeChapterIdRef.current = null;
-    storyWorkspaceViewRef.current = "chapter";
-    chaptersRef.current = [];
-    setChapters([]);
-    setLorebookEntries([]);
-    brainstorm.clearUnlessLoaded();
-    setLatestStoryGeneration(null);
-    setChapterContent("");
-    setWriteHistoryEntries([]);
-    chapterContentRef.current = "";
-    setChapterSaveState("");
+    clearStory();
     setStoryGenerationStatus("");
     setCanvasStreaming(false);
-    setStoryWorkspaceView("chapter");
     setSettings((current) => ({
       ...newSettings,
       model: current.model || defaultModel,
@@ -1574,21 +1342,21 @@ function App() {
 
   async function finishWriteTour() {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     const storyId = temporaryTourStoryIdRef.current;
     writeTour.finish();
 
     try {
       if (storyId) {
         await chapterSaveCoordinator.flush(storyId);
-        if (!navigationIntentIsCurrent(navigationIntent)) return;
+        if (!isCurrent()) return;
         await storyApi.closeStory(storyId);
-        if (!navigationIntentIsCurrent(navigationIntent)) return;
+        if (!isCurrent()) return;
       }
     } catch (error) {
       setStatus(error.message);
     } finally {
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       temporaryTourStoryIdRef.current = null;
       await loadStories();
       await resetChat({ replace: true, mode: "write" });
@@ -1633,13 +1401,12 @@ function App() {
         tags: ["protagonist"],
       });
 
-      const navigationIntent = beginNavigationIntent();
-      const result = await loadStoryBundle(story.id, chapter.id, { navigationIntent });
-      if (!result || !navigationIntentIsCurrent(navigationIntent)) return;
+      const isCurrent = beginNavigation();
+      const result = await loadStoryBundle(story.id, chapter.id, isCurrent);
+      if (!result || !isCurrent()) return;
       commitStoryBundle(result);
       setRailCollapsed(false);
       setRailOpen(true);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(story.id, chapter.id, "chapter"));
       setStatus("");
       writeTour.start();
@@ -1679,11 +1446,10 @@ function App() {
       );
       const { story, chapter } = scaffold;
       await loadStories();
-      const navigationIntent = beginNavigationIntent();
-      const result = await loadStoryBundle(story.id, chapter.id, { navigationIntent });
-      if (!result || !navigationIntentIsCurrent(navigationIntent)) return;
+      const isCurrent = beginNavigation();
+      const result = await loadStoryBundle(story.id, chapter.id, isCurrent);
+      if (!result || !isCurrent()) return;
       commitStoryBundle(result);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(story.id, chapter.id, "chapter"));
       showToast("Story created");
       showToast("Remember to update your Lorebook!");
@@ -1694,17 +1460,14 @@ function App() {
 
   async function selectStory(storyId, chapterId = null) {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
-    const expectedLoadId = navigationIntent;
+    const isCurrent = beginNavigation();
     try {
-      const result = await loadStoryBundle(storyId, chapterId, { navigationIntent });
-      if (!result) return;
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      const result = await loadStoryBundle(storyId, chapterId, isCurrent);
+      if (!result || !isCurrent()) return;
       commitStoryBundle(result);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(result.story.id, chapterId ? result.chapter?.id || null : null, "chapter"));
     } catch (error) {
-      if (!navigationIntentIsCurrent(navigationIntent) || expectedLoadId !== latestStoryLoadRef.current) return;
+      if (!isCurrent()) return;
       setStatus(error.message);
     }
   }
@@ -1713,29 +1476,18 @@ function App() {
     if (rejectWriteNavigationDuringGeneration()) return;
     const storyId = activeStoryIdRef.current;
     if (!storyId) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
 
     try {
       await flushChapterSave(storyId, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
       const nextChapters = await storyApi.listChapters(storyId);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
-      nextChapters.forEach((chapter) => chapterSaveCoordinator.rememberServerChapter(chapter));
-      const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
+      const visibleChapters = mergeServerChapters(nextChapters);
       const chapter = visibleChapters.find((item) => item.id === chapterId);
       if (!chapter) return;
-      const nextChapter = chapterWithCoordinatorState(chapter);
-      chaptersRef.current = visibleChapters;
-      activeChapterIdRef.current = nextChapter.id;
-      storyWorkspaceViewRef.current = "chapter";
-      setChapters(visibleChapters);
-      setActiveChapterId(nextChapter.id);
-      setChapterContent(nextChapter.content || "");
-      setWriteHistoryEntries(nextChapter.history || []);
-      chapterContentRef.current = nextChapter.content || "";
-      setChapterSaveState("");
-      setStoryWorkspaceView("chapter");
-      writeRoute(storyRoute(storyId, nextChapter.id, "chapter"));
+      commitChapterSelection(visibleChapters, chapter);
+      writeRoute(storyRoute(storyId, chapter.id, "chapter"));
     } catch (error) {
       //a conflict now settles itself in the coordinator, the chapter is already back in sync so only a real failure earns a label
       if (error.code !== "chapter_revision_conflict") setChapterSaveState("Save failed");
@@ -1747,27 +1499,18 @@ function App() {
     if (rejectWriteNavigationDuringGeneration()) return;
     const storyId = activeStoryIdRef.current;
     if (!storyId) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     try {
       await flushChapterSave(storyId, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
       const chapter = await storyApi.createChapter(storyId, {
         title: `Chapter ${chaptersRef.current.length + 1}`,
       });
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
       const nextChapters = await storyApi.listChapters(storyId);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
-      nextChapters.forEach((item) => chapterSaveCoordinator.rememberServerChapter(item));
-      const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
-      chaptersRef.current = visibleChapters;
-      activeChapterIdRef.current = chapter.id;
-      storyWorkspaceViewRef.current = "chapter";
-      setChapters(visibleChapters);
-      setActiveChapterId(chapter.id);
-      setChapterContent(chapter.content || "");
-      setWriteHistoryEntries(chapter.history || []);
-      chapterContentRef.current = chapter.content || "";
-      setStoryWorkspaceView("chapter");
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
+      const visibleChapters = mergeServerChapters(nextChapters);
+      commitChapterSelection(visibleChapters, chapter);
       writeRoute(storyRoute(storyId, chapter.id, "chapter"));
       showToast("Chapter created");
     } catch (error) {
@@ -1814,16 +1557,15 @@ function App() {
       const imported = await storyApi.importStory(archive);
       await loadStories();
 
-      const navigationIntent = beginNavigationIntent();
+      const isCurrent = beginNavigation();
       const result = await loadStoryBundle(
         imported.story_id,
         imported.first_chapter_id,
-        { navigationIntent },
+        isCurrent,
       );
-      if (!result || !navigationIntentIsCurrent(navigationIntent)) return;
+      if (!result || !isCurrent()) return;
 
       commitStoryBundle(result);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(result.story.id, result.chapter?.id || null, "chapter"));
       showToast(`Imported ${shortTitle(result.story.title) || "story"}`);
       return true;
@@ -1838,13 +1580,13 @@ function App() {
       await storyApi.updateStory(story.id, { title });
       await loadStories();
       if (story.id === activeStoryIdRef.current) {
-        const navigationIntent = beginNavigationIntent();
+        const isCurrent = beginNavigation();
         const result = await loadStoryBundle(
           story.id,
           activeChapterIdRef.current,
-          { navigationIntent },
+          isCurrent,
         );
-        if (result && navigationIntentIsCurrent(navigationIntent)) {
+        if (result && isCurrent()) {
           commitStoryBundle(result);
         }
       }
@@ -1855,25 +1597,9 @@ function App() {
   }
 
   async function renameChapterItem(chapter, title) {
-    const storyId = activeStoryIdRef.current;
-    if (!storyId) return;
-
+    if (!activeStoryId) return;
     try {
-      await flushChapterSave(storyId, chapter.id);
-      const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
-        storyId,
-        chapter.id,
-      ) || chapter;
-      const updated = await storyApi.updateChapter(storyId, chapter.id, {
-        title,
-        revision: confirmedChapter.revision,
-      });
-      chapterSaveCoordinator.rememberServerChapter(updated);
-      setChapters((current) =>
-        current.map((item) => (
-          item.id === updated.id ? chapterWithCoordinatorState(updated) : item
-        )),
-      );
+      await updateChapterMetadata(chapter, { title });
     } catch (error) {
       setStatus(error.message);
       throw error;
@@ -1882,21 +1608,8 @@ function App() {
 
   async function toggleChapterContext(chapter) {
     if (!activeStoryId) return;
-
     try {
-      await flushChapterSave(activeStoryId, chapter.id);
-      const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
-        activeStoryId,
-        chapter.id,
-      ) || chapter;
-      const updated = await storyApi.updateChapter(activeStoryId, chapter.id, {
-        disabled: !chapter.disabled,
-        revision: confirmedChapter.revision,
-      });
-      chapterSaveCoordinator.rememberServerChapter(updated);
-      setChapters((current) =>
-        current.map((item) => (item.id === updated.id ? chapterWithCoordinatorState(updated) : item)),
-      );
+      const updated = await updateChapterMetadata(chapter, { disabled: !chapter.disabled });
       showToast(updated.disabled ? "Chapter hidden" : "Chapter shown");
     } catch (error) {
       setStatus(error.message);
@@ -1923,25 +1636,15 @@ function App() {
 
           const nextStory = nextStories[0];
           if (nextStory) {
-            const navigationIntent = beginNavigationIntent();
-            const result = await loadStoryBundle(nextStory.id, null, { navigationIntent });
-            if (!result) return;
-            if (!navigationIntentIsCurrent(navigationIntent)) return;
+            const isCurrent = beginNavigation();
+            const result = await loadStoryBundle(nextStory.id, null, isCurrent);
+            if (!result || !isCurrent()) return;
             commitStoryBundle(result);
-            setStoryWorkspaceView("chapter");
             writeRoute(storyRoute(result.story.id, null, "chapter"), {
               replace: true,
             });
           } else {
-            setActiveStoryId(null);
-            setActiveChapterId(null);
-            setChapters([]);
-            setLorebookEntries([]);
-            brainstorm.clearUnlessLoaded();
-            setLatestStoryGeneration(null);
-            setChapterContent("");
-            setWriteHistoryEntries([]);
-            setStoryWorkspaceView("chapter");
+            clearStory();
             writeRoute({ page: "home", mode: "write" }, { replace: true });
           }
           setStatus("Story deleted");
@@ -1966,20 +1669,16 @@ function App() {
 
           await storyApi.deleteChapter(activeStoryId, chapter.id);
           const nextChapters = await storyApi.listChapters(activeStoryId);
-          nextChapters.forEach((item) => chapterSaveCoordinator.rememberServerChapter(item));
-          const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
-          setChapters(visibleChapters);
-          if (chapter.id !== activeChapterId) {
+          if (activeStoryIdRef.current !== activeStoryId) return;
+          const visibleChapters = mergeServerChapters(nextChapters);
+          if (chapter.id !== activeChapterIdRef.current) {
+            setChapters(visibleChapters);
             setStatus("Chapter deleted");
             return;
           }
 
           const nextChapter = visibleChapters[0] || null;
-          setActiveChapterId(nextChapter?.id || null);
-          setChapterContent(nextChapter?.content || "");
-          setWriteHistoryEntries(nextChapter?.history || []);
-          chapterContentRef.current = nextChapter?.content || "";
-          setStoryWorkspaceView("chapter");
+          commitChapterSelection(visibleChapters, nextChapter);
           writeRoute(storyRoute(activeStoryId, nextChapter?.id || null, "chapter"), {
             replace: true,
           });
@@ -2188,7 +1887,6 @@ function App() {
 
   function updateChapterCanvasContent(content) {
     setChapterContent(content);
-    chapterContentRef.current = content;
     if (!activeStoryId || !activeChapterId) return;
 
     const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
@@ -2210,10 +1908,12 @@ function App() {
 
   async function openBrainstorm() {
     if (!activeStoryId || isStreaming) return;
+    const isCurrent = beginNavigation();
     try {
       await flushChapterSave(activeStoryId, activeChapterId);
-      const payload = await brainstorm.load(activeStoryId);
-      if (!payload) return;
+      if (!isCurrent()) return;
+      const payload = await brainstorm.load(activeStoryId, isCurrent);
+      if (!payload || !isCurrent()) return;
       setStoryWorkspaceView("brainstorm");
       writeRoute(storyRoute(activeStoryId, activeChapterId, "brainstorm"));
     } catch (error) {
@@ -2252,7 +1952,7 @@ function App() {
       status: "preparing",
       abortController,
       startedAt: Date.now(),
-      navigationIntent: currentNavigationIntent(),
+      navigationIntent: navigationRef.current,
     };
     writeGenerationRunRef.current = run;
     pendingRepairRef.current = null;
@@ -2296,19 +1996,13 @@ function App() {
           title: `Chapter ${chapters.length + 1}`,
         });
         const nextChapters = await storyApi.listChapters(run.storyId);
-        nextChapters.forEach((chapterItem) => chapterSaveCoordinator.rememberServerChapter(chapterItem));
         targetChapterId = chapter.id;
         run.chapterId = chapter.id;
         run.baseRevision = chapter.revision;
         run.generationMode = "new";
         targetChapterContent = "";
         targetChapterRevision = chapter.revision;
-        setChapters(nextChapters.map(chapterWithCoordinatorState));
-        setActiveChapterId(chapter.id);
-        setChapterContent("");
-        setWriteHistoryEntries(chapter.history || []);
-        chapterContentRef.current = "";
-        setStoryWorkspaceView("chapter");
+        commitChapterSelection(mergeServerChapters(nextChapters), chapter);
         writeRoute(storyRoute(run.storyId, chapter.id, "chapter"));
       }
 
@@ -2366,7 +2060,6 @@ function App() {
             if (run.generationMode === "new") {
               setCanvasStreaming(true);
               setChapterContent(generatedText);
-              chapterContentRef.current = generatedText;
             } else {
               const preview = parseStreamingEditPreview(generatedText);
               setWriteEditPreview((current) => nextEditPreview(current, preview));
@@ -2395,7 +2088,6 @@ function App() {
             )));
             if (generationRunTargetsOpenChapter(run)) {
               setChapterContent(nextContent);
-              chapterContentRef.current = nextContent;
             }
 
             //the applied edits are already committed above, so the offer below can only ever add to them

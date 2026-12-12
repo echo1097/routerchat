@@ -1580,6 +1580,21 @@ test("restores a draft across a reload during debounce", async ({ page }) => {
   await expect.poll(() => api.state.chapters[0].content).toBe("reload draft");
 });
 
+test("reloading a chapter keeps pending drafts for unopened stories", async ({ page }) => {
+  const api = await installWriteApi(page);
+  await api.open();
+  const draft = { storyId: "another", chapterId: "unopened", content: "Unsaved", baseRevision: 2 };
+  await page.evaluate((item) => {
+    sessionStorage.setItem("routerchat.pendingChapterDrafts", JSON.stringify([item]));
+  }, draft);
+  await editCanvas(page, "current draft");
+  const editor = await reloadAndRead(page);
+  await expect(editor).toContainText("current draft");
+  await expect.poll(() => api.state.chapters[0].content).toBe("current draft");
+  const pending = await page.evaluate(() => JSON.parse(sessionStorage.getItem("routerchat.pendingChapterDrafts")));
+  expect(pending).toEqual([draft]);
+});
+
 test("flushes a pending chapter draft before switching to chat", async ({ page }) => {
   const api = await installWriteApi(page);
   await api.open();

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
 import { X } from "lucide-react";
 
-export function SystemPromptModal({ open, value, onSave, onClose }) {
+export default function SystemPromptModal({ open, value, onSave, onClose }) {
   const [rendered, setRendered] = useState(open);
   const [phase, setPhase] = useState(open ? "open" : "closed");
   const [draft, setDraft] = useState(value || "");

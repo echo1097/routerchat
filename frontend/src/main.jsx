@@ -76,7 +76,6 @@ import { ErrorNotice } from "./components/ErrorNotice.jsx";
 import { liveErrorNotice, requestErrorNotice } from "./components/errorNotice.js";
 import { NewStoryModal } from "./writing/NewStoryModal.jsx";
 import NotificationStack from "./notifications/NotificationStack.jsx";
-import TourOverlay from "./tour/TourOverlay.jsx";
 import { useAppSettings } from "./settings/useAppSettings.js";
 import { TosLoadingScreen, TosUnavailableScreen, TosGateModal } from "./TosGate.jsx";
 import { PairScreen } from "./devices/PairScreen.jsx";
@@ -87,6 +86,7 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
 import "./styles.css";
 
+const TourOverlay = lazy(() => import("./tour/TourOverlay.jsx"));
 const StoryBrainstorm = lazy(() => import("./brainstorm/StoryBrainstorm.jsx"));
 const SettingsDrawer = lazy(() => import("./settings/SettingsDrawer.jsx"));
 
@@ -158,6 +158,8 @@ function App() {
   const [temporaryTourStory, setTemporaryTourStory] = useState(null);
   const tour = useTour();
   const writeTour = useTour(WRITE_TOUR_STEPS);
+  const activeTour = writeTour.isActive ? writeTour : tour;
+  const finishTour = writeTour.isActive ? finishWriteTour : tour.finish;
   const { notifications, setStatus, showToast } = useNotifications();
   const {
     preferences, updatePreference, loadAppSettings, defaultModel, updateDefaultModel,
@@ -2617,27 +2619,18 @@ function App() {
         onCreate={startNewStory}
       />
       <NotificationStack notifications={notifications} />
-      {tour.isActive && tour.currentStep && (
-        <TourOverlay
-          step={tour.currentStep}
-          stepNumber={tour.stepIndex + 1}
-          stepCount={tour.stepCount}
-          isLastStep={tour.isLastStep}
-          onNext={tour.isLastStep ? tour.finish : tour.next}
-          onPrevious={tour.previous}
-          onClose={tour.finish}
-        />
-      )}
-      {writeTour.isActive && writeTour.currentStep && (
-        <TourOverlay
-          step={writeTour.currentStep}
-          stepNumber={writeTour.stepIndex + 1}
-          stepCount={writeTour.stepCount}
-          isLastStep={writeTour.isLastStep}
-          onNext={writeTour.isLastStep ? finishWriteTour : writeTour.next}
-          onPrevious={writeTour.previous}
-          onClose={finishWriteTour}
-        />
+      {activeTour.currentStep && (
+        <Suspense fallback={null}>
+          <TourOverlay
+            step={activeTour.currentStep}
+            stepNumber={activeTour.stepIndex + 1}
+            stepCount={activeTour.stepCount}
+            isLastStep={activeTour.isLastStep}
+            onNext={activeTour.isLastStep ? finishTour : activeTour.next}
+            onPrevious={activeTour.previous}
+            onClose={finishTour}
+          />
+        </Suspense>
       )}
     </div>
   );

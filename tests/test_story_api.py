@@ -4,7 +4,7 @@ import os
 import sqlite3
 import unittest
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -3182,7 +3182,7 @@ class StoryApiTest(LocalApiHarness, unittest.TestCase):
 
     def test_chapter_revision_migration_adds_revision_to_legacy_schema(self):
         legacyPath = Path(self.tempDir.name) / "legacy.sqlite3"
-        with sqlite3.connect(legacyPath) as conn:
+        with closing(sqlite3.connect(legacyPath)) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE chapters (
@@ -3724,7 +3724,7 @@ class StoryApiTest(LocalApiHarness, unittest.TestCase):
                 )
 
     def testGenerationSettledMigrationIsIdempotent(self):
-        with sqlite3.connect(":memory:") as conn:
+        with closing(sqlite3.connect(":memory:")) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("CREATE TABLE story_generations (id TEXT PRIMARY KEY)")
             conn.execute("INSERT INTO story_generations (id) VALUES ('old-run')")

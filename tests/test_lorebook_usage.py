@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 import tempfile
 from contextlib import closing
 import unittest
@@ -7,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import backend.core.paths as paths
+from backend.core.database import getDb
 import backend.lorebook.lorebookUsage as lorebookUsage
 from backend.lorebook.lorebookUsage import LorebookUsage, ensureLorebookUsageTable
 from backend.providers.openrouter.usage import normalizeGenerationUsage
@@ -18,36 +18,24 @@ class LorebookUsageTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tempDir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempDir.cleanup)
-        self.dbPath = Path(self.tempDir.name) / "lorebook.sqlite3"
         pathPatch = patch.object(paths, "DB_PATH", Path(self.tempDir.name) / "routerchat.sqlite3")
         pathPatch.start()
         self.addCleanup(pathPatch.stop)
         with closing(getUsageDb()) as usageConn:
             initUsageDb(usageConn)
         self.lookup = AsyncMock(return_value=None)
-        replacements = {
-            "getDb": self.getDb,
-            "utcNow": lambda: "2026-09-10T12:00:00Z",
-        }
-        for name, value in replacements.items():
-            namePatch = patch.object(lorebookUsage, name, value)
-            namePatch.start()
-            self.addCleanup(namePatch.stop)
+        clock = patch.object(lorebookUsage, "utcNow", return_value="2026-09-10T12:00:00Z")
+        clock.start()
+        self.addCleanup(clock.stop)
         lookupPatch = patch.object(getActiveProvider(), "fetchFinalUsage", self.lookup)
         lookupPatch.start()
         self.addCleanup(lookupPatch.stop)
-        with self.getDb() as conn:
+        with getDb() as conn:
             conn.execute("CREATE TABLE stories (id TEXT PRIMARY KEY)")
             conn.execute("CREATE TABLE chapters (id TEXT PRIMARY KEY)")
             conn.execute("INSERT INTO stories VALUES ('story')")
             conn.execute("INSERT INTO chapters VALUES ('chapter')")
             ensureLorebookUsageTable(conn)
-
-    def getDb(self):
-        conn = sqlite3.connect(self.dbPath)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
 
     def newRun(self, chapterId=None):
         return LorebookUsage("test-key", "story", "test/model", "generate", chapterId)
@@ -57,14 +45,14 @@ class LorebookUsageTest(unittest.IsolatedAsyncioTestCase):
             return [dict(row) for row in conn.execute("SELECT * FROM usage_entries")]
 
     def savedRows(self):
-        with self.getDb() as conn:
+        with getDb() as conn:
             return [dict(row) for row in conn.execute("SELECT * FROM lorebook_usage")]
 
     async def testMigrationPreservesExistingRecordsAndAllowsStoryWideCalls(self):
         async with self.newRun() as run:
             run.addUsage({"prompt_tokens": 10, "completion_tokens": 4, "reasoning_tokens": 2, "cost": 0.5})
         beforeRows = self.savedRows()
-        with self.getDb() as conn:
+        with getDb() as conn:
             conn.execute("CREATE TABLE lorebook_update_runs (id TEXT PRIMARY KEY, cost REAL)")
             conn.execute("INSERT INTO lorebook_update_runs VALUES ('legacy', 1.25)")
             ensureLorebookUsageTable(conn)
@@ -160,12 +148,12 @@ class LorebookUsageTest(unittest.IsolatedAsyncioTestCase):
 
     async def testDeletedParentsRemoveUsageWithoutResurrectingRecords(self):
         async with self.newRun("chapter"):
-            with self.getDb() as conn:
+            with getDb() as conn:
                 conn.execute("DELETE FROM chapters WHERE id = 'chapter'")
         self.assertEqual(self.savedRows(), [])
         async with self.newRun():
             pass
-        with self.getDb() as conn:
+        with getDb() as conn:
             conn.execute("DELETE FROM stories WHERE id = 'story'")
         self.assertEqual(self.savedRows(), [])
 

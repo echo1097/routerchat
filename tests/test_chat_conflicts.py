@@ -105,7 +105,7 @@ class ChatConflictTest(unittest.TestCase):
             phoneUserId = latest["messages"][-2]["id"]
             attachmentPath = Path(self.fixture.tempDir.name) / "phone.txt"
             attachmentPath.write_text("keep this attachment")
-            with closing(getDb()) as conn, conn:
+            with getDb() as conn:
                 conn.execute(
                     """
                     INSERT INTO attachments (
@@ -231,7 +231,7 @@ class ChatConflictTest(unittest.TestCase):
         asyncio.run(scenario())
 
     def testRevisionMigrationPreservesExistingChatsAndIsRepeatable(self):
-        with sqlite3.connect(":memory:") as conn:
+        with closing(sqlite3.connect(":memory:")) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("CREATE TABLE chats (id TEXT PRIMARY KEY)")
             conn.execute("INSERT INTO chats (id) VALUES ('existing')")

@@ -7,6 +7,7 @@ from typing import Any, Protocol
 import httpx
 from fastapi import HTTPException
 
+from backend.core.appSettings import readAppSettings
 from backend.core.reasoningEffort import ReasoningEffort
 from backend.providers.errorKinds import ProviderError
 
@@ -131,8 +132,13 @@ class Provider(ABC):
     def maxPdfPages(self, modelId: str) -> int | None:
         return None
 
-    @abstractmethod
-    def promptCacheControl(self) -> dict[str, Any] | None: ...
+    def promptCacheControl(self) -> dict[str, Any] | None:
+        settings = readAppSettings("disable_prompt_caching", "hour_prompt_cache")
+        if settings.get("disable_prompt_caching"):
+            return None
+        if settings.get("hour_prompt_cache") is not False:
+            return {"type": "ephemeral", "ttl": "1h"}
+        return {"type": "ephemeral"}
 
     @abstractmethod
     def buildRequest(

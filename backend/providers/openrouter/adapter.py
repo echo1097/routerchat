@@ -72,9 +72,6 @@ class OpenRouterProvider(Provider):
     def supportsStructuredOutput(self, modelId: str) -> bool:
         return modelStore.modelSupportsStructuredOutput(modelId)
 
-    def promptCacheControl(self) -> dict[str, Any] | None:
-        return requestOptions.promptCacheControl()
-
     def buildRequest(
         self, messages: list[dict[str, Any]], model: str, options: ChatOptions
     ) -> ChatRequest:

@@ -4,13 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 
-from backend.core.appSettings import (
-    globalChatSystemPrompt,
-    hourPromptCacheEnabled,
-    readAppSetting,
-    updateChecksEnabled,
-    writeAppSetting,
-)
+from backend.core.appSettings import readAppSetting, readAppSettings, writeAppSettings
 from backend.core.utils import patchUpdates
 from backend.providers.registry import getActiveProvider, getProvider
 from backend.settings.settingsModels import AppSettingsPatchRequest
@@ -18,22 +12,24 @@ from backend.settings.settingsModels import AppSettingsPatchRequest
 router = APIRouter()
 
 
+BOOLEAN_SETTINGS = (
+    "generate_chat_name", "hide_free_models", "hide_batch_models",
+    "disable_prompt_caching", "nitro_mode", "cheapest_mode",
+    "privacy_mode", "zdr_mode", "smooth_streaming",
+)
+
+
 def appSettingsPayload() -> dict[str, Any]:
+    saved = readAppSettings(
+        *BOOLEAN_SETTINGS, "transcription_model", "chat_system_prompt", "hour_prompt_cache", "update_checks"
+    )
     return {
-        "transcription_model": readAppSetting("transcription_model") or "openai/whisper-1",
+        **{key: bool(saved.get(key)) for key in BOOLEAN_SETTINGS},
+        "transcription_model": saved.get("transcription_model") or "openai/whisper-1",
         "default_model": getActiveProvider().defaultModelId(),
-        "generate_chat_name": bool(readAppSetting("generate_chat_name")),
-        "hide_free_models": bool(readAppSetting("hide_free_models")),
-        "hide_batch_models": bool(readAppSetting("hide_batch_models")),
-        "disable_prompt_caching": bool(readAppSetting("disable_prompt_caching")),
-        "nitro_mode": bool(readAppSetting("nitro_mode")),
-        "cheapest_mode": bool(readAppSetting("cheapest_mode")),
-        "privacy_mode": bool(readAppSetting("privacy_mode")),
-        "zdr_mode": bool(readAppSetting("zdr_mode")),
-        "smooth_streaming": bool(readAppSetting("smooth_streaming")),
-        "chat_system_prompt": globalChatSystemPrompt(),
-        "hour_prompt_cache": hourPromptCacheEnabled(),
-        "update_checks": updateChecksEnabled(),
+        "chat_system_prompt": str(saved.get("chat_system_prompt") or ""),
+        "hour_prompt_cache": saved.get("hour_prompt_cache") is not False,
+        "update_checks": saved.get("update_checks") is not False,
     }
 
 
@@ -49,48 +45,26 @@ def getAppSettings() -> dict[str, Any]:
 
 @router.patch("/api/settings")
 def updateAppSettings(payload: AppSettingsPatchRequest) -> dict[str, Any]:
-    patchUpdates(payload)
+    updates = patchUpdates(payload)
     if payload.transcription_model is not None:
         modelId = payload.transcription_model.strip()
         modelIds = {model["id"] for model in (readAppSetting("transcription_models") or [])}
         if not modelId or modelId not in modelIds | {"openai/whisper-1"}:
             raise HTTPException(400, "Choose an available transcription model.")
-        writeAppSetting("transcription_model", modelId)
+        updates["transcription_model"] = modelId
     if payload.default_model is not None:
         model_id = payload.default_model.strip()
         provider = getActiveProvider()
         ids = {model["id"] for model in provider.cachedModels() if model.get("id")}
         if ids and model_id not in ids:
             raise HTTPException(status_code=400, detail="Unknown model.")
-        writeAppSetting(provider.defaultModelSetting, model_id)
-    if payload.generate_chat_name is not None:
-        writeAppSetting("generate_chat_name", payload.generate_chat_name)
-    if payload.hide_free_models is not None:
-        writeAppSetting("hide_free_models", payload.hide_free_models)
-    if payload.hide_batch_models is not None:
-        writeAppSetting("hide_batch_models", payload.hide_batch_models)
-    if payload.disable_prompt_caching is not None:
-        writeAppSetting("disable_prompt_caching", payload.disable_prompt_caching)
-    if payload.nitro_mode is not None:
-        writeAppSetting("nitro_mode", payload.nitro_mode)
-        if payload.nitro_mode and payload.cheapest_mode is None:
-            writeAppSetting("cheapest_mode", False)
-    if payload.cheapest_mode is not None:
-        writeAppSetting("cheapest_mode", payload.cheapest_mode)
-        if payload.cheapest_mode and payload.nitro_mode is None:
-            writeAppSetting("nitro_mode", False)
-    if payload.privacy_mode is not None:
-        writeAppSetting("privacy_mode", payload.privacy_mode)
-    if payload.zdr_mode is not None:
-        writeAppSetting("zdr_mode", payload.zdr_mode)
-    if payload.smooth_streaming is not None:
-        writeAppSetting("smooth_streaming", payload.smooth_streaming)
-    if payload.chat_system_prompt is not None:
-        writeAppSetting("chat_system_prompt", payload.chat_system_prompt)
-    if payload.hour_prompt_cache is not None:
-        writeAppSetting("hour_prompt_cache", payload.hour_prompt_cache)
-    if payload.update_checks is not None:
-        writeAppSetting("update_checks", payload.update_checks)
+        del updates["default_model"]
+        updates[provider.defaultModelSetting] = model_id
+    if payload.nitro_mode:
+        updates.setdefault("cheapest_mode", False)
+    if payload.cheapest_mode:
+        updates.setdefault("nitro_mode", False)
+    writeAppSettings(updates)
     return appSettingsPayload()
 
 

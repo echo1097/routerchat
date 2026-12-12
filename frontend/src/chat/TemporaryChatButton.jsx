@@ -1,3 +1,4 @@
+import { Ghost } from "lucide-react";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
 
 export function TemporaryChatButton({ active, onClick }) {
@@ -19,10 +20,10 @@ export function TemporaryChatButton({ active, onClick }) {
     >
       <span className="t-icon-swap temp-chat-toggle-icon" data-state={active ? "b" : "a"}>
         <span className="t-icon" data-icon="a" aria-hidden="true">
-          <i className="fi fi-rr-ghost" />
+          <Ghost size={18} aria-hidden="true" />
         </span>
         <span className="t-icon" data-icon="b" aria-hidden="true">
-          <i className="fi fi-sr-ghost" />
+          <Ghost size={18} fill="currentColor" fillOpacity={0.45} strokeWidth={2.5} aria-hidden="true" />
         </span>
       </span>
     </button>
@@ -37,7 +38,7 @@ export function TemporaryChatMarker({ visible }) {
       className="pointer-events-none absolute left-4 top-16 z-20 flex h-10 w-10 items-center justify-center text-[18px] leading-none text-neutral-100 sm:left-8 sm:top-4 lg:left-10"
       aria-hidden="true"
     >
-      <i className="fi fi-rs-ghost" />
+      <Ghost size={19} aria-hidden="true" />
     </div>
   );
 }

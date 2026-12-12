@@ -1,3 +1,4 @@
+import { Ellipsis } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
@@ -139,7 +140,7 @@ export function OverflowActions({
             : "hover:text-neutral-200",
         )}
       >
-        <i className="fi fi-bs-menu-dots" aria-hidden="true" />
+        <Ellipsis size={16} strokeWidth={3} aria-hidden="true" />
       </button>
       {menu}
     </div>

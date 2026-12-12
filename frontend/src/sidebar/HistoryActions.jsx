@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { OverflowActions } from "../components/OverflowActions.jsx";
 import { cx } from "../uiShared.js";
-import { Pencil, X, Trash2, Eye, EyeOff } from "lucide-react";
+import { Pencil, X, Trash2, Eye, EyeOff, FileOutput, Pin } from "lucide-react";
 import { MaskIcon } from "../components/IconButton.jsx";
 
 export function ChatHistoryActions({
@@ -55,7 +55,7 @@ export function ChatHistoryActions({
             }}
             className="chat-history-menu-item text-neutral-200 hover:bg-white/[0.07] focus:bg-white/[0.07] focus:outline-none"
           >
-            <i className="fi fi-rr-thumbtack text-[14px] leading-none" aria-hidden="true" />
+            <Pin size={14} aria-hidden="true" />
             {chat.pinned ? "Unpin chat" : "Pin chat"}
           </button>
           <button
@@ -120,7 +120,7 @@ export function ChatHistoryActions({
             }}
             className="chat-history-menu-item text-neutral-200 hover:bg-white/[0.07] focus:bg-white/[0.07] focus:outline-none"
           >
-            <i className="fi fi-rr-file-export text-[14px] leading-none" aria-hidden="true" />
+            <FileOutput size={14} aria-hidden="true" />
             Export chat
           </button>
           <button
@@ -232,7 +232,7 @@ export function StoryHistoryActions({ story, onRename, onExport, onDelete, expor
                 : "text-neutral-200 hover:bg-white/[0.07] focus:bg-white/[0.07]",
             )}
           >
-            <i className="fi fi-rr-file-export text-[14px] leading-none" aria-hidden="true" />
+            <FileOutput size={14} aria-hidden="true" />
             Export
           </button>
           <button

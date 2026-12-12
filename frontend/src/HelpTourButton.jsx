@@ -1,3 +1,4 @@
+import { CircleHelp } from "lucide-react";
 import { cx, CONTROL_MOTION } from "./uiShared.js";
 
 // styled to match the temp chat toggle right next to it, same circle,
@@ -14,7 +15,7 @@ function HelpTourButton({ onClick }) {
         CONTROL_MOTION,
       )}
     >
-      <i className="fi fi-rs-interrogation" aria-hidden="true" />
+      <CircleHelp size={18} aria-hidden="true" />
     </button>
   );
 }

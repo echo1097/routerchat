@@ -1,7 +1,7 @@
 import { useState, useRef } from "react";
 import { cx } from "../uiShared.js";
 import { MaskIcon } from "../components/IconButton.jsx";
-import { EyeOff } from "lucide-react";
+import { EyeOff, House } from "lucide-react";
 import { SidebarGroup } from "./SidebarGroup.jsx";
 import { SidebarShell } from "./SidebarShell.jsx";
 import { SidebarActionButton } from "./SidebarActionButton.jsx";
@@ -102,7 +102,7 @@ export function StoryRail({
           <div>
             <SidebarActionButton
               tourId="write-home-button"
-              icon={<i aria-hidden="true" className="fi fi-rr-home text-[16px] leading-none" />}
+              icon={<House size={16} aria-hidden="true" />}
               label="Home"
               disabled={navigationLocked}
               onClick={() => {

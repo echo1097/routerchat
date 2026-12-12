@@ -8,7 +8,7 @@ import {
   useEdgesState,
   useNodesState,
 } from "@xyflow/react";
-import { ChevronDown, Square, X } from "lucide-react";
+import { ChevronDown, Square, X, ArrowUp } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 import "./StoryBrainstorm.css";
 import { cx } from "../uiShared.js";
@@ -724,7 +724,7 @@ export default function StoryBrainstorm({
                     disabled={!isStreaming && (disabled || !prompt.trim())}
                     aria-label={isStreaming ? "Stop brainstorming" : "Send brainstorm prompt"}
                   >
-                    {isStreaming ? <Square size={13} /> : <i className="fi fi-rr-arrow-small-up send-arrow-icon" />}
+                    {isStreaming ? <Square size={13} /> : <ArrowUp size={18} strokeWidth={3} aria-hidden="true" />}
                   </button>
                 </div>
               </div>

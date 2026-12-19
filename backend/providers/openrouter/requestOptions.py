@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from backend.core.appSettings import hourPromptCacheEnabled, readAppSetting
+from backend.core.appSettings import readAppSettings
 from backend.core.reasoningEffort import ReasoningEffort
 from backend.providers.openrouter.models import (
     modelMetadata,
@@ -20,27 +20,20 @@ def openrouterRequestModel(model_id: str, nitro_mode: bool) -> str:
 
 
 def openrouterProviderOptions() -> dict[str, Any] | None:
+    settings = readAppSettings("cheapest_mode", "zdr_mode", "privacy_mode")
     provider: dict[str, Any] = {}
 
-    if bool(readAppSetting("cheapest_mode")):
+    if settings.get("cheapest_mode"):
         provider["sort"] = "price"
 
     #zdr is the stricter promise, so it already covers what privacy mode asks for
-    if bool(readAppSetting("zdr_mode")):
+    if settings.get("zdr_mode"):
         provider["zdr"] = True
         provider["data_collection"] = "deny"
-    elif bool(readAppSetting("privacy_mode")):
+    elif settings.get("privacy_mode"):
         provider["data_collection"] = "deny"
 
     return provider or None
-
-
-def promptCacheControl() -> dict[str, Any] | None:
-    if bool(readAppSetting("disable_prompt_caching")):
-        return None
-    if hourPromptCacheEnabled():
-        return {"type": "ephemeral", "ttl": "1h"}
-    return {"type": "ephemeral"}
 
 
 def apiReasoningEffort(value: ReasoningEffort) -> str:

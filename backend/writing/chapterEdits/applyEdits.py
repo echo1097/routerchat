@@ -26,12 +26,6 @@ def insertWithSpacing(content: str, position: int, text: str, placement: str) ->
     return f"{content[:position].rstrip()}\n\n{insert_text}\n\n{content[position:].lstrip()}"
 
 
-def applyChapterOperation(content: str, operation: dict[str, Any]) -> dict[str, Any]:
-    result = applyChapterEdits(content, {"edits": [operation]})
-    #single edit shape kept intact so the old callers and tests still read the same keys
-    return {"content": result["content"], **result["edits"][0]}
-
-
 def chapterEditFootprint(
     operation: dict[str, Any],
     blocks: list[dict[str, Any]],

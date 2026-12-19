@@ -1,4 +1,4 @@
-import { api, responseError } from "../api.js";
+import { api, readEventStream, responseError } from "../api.js";
 
 export const storyApi = {
   async listStories() {
@@ -133,57 +133,6 @@ export const storyApi = {
     );
   },
 
-  async repairTimeline({ storyId, currentTimeline, onEvent }) {
-    const response = await fetch(
-      `/api/stories/${encodeURIComponent(storyId)}/lorebook/timeline/repair/stream`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current_timeline: currentTimeline }),
-      },
-    );
-    if (!response.ok || !response.body) {
-      throw await responseError(response);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = "";
-    let completedRepair = null;
-    let repairError = null;
-
-    function handleLine(line) {
-      if (!line.trim()) return;
-
-      const event = JSON.parse(line);
-      onEvent(event);
-      if (event.type === "complete") completedRepair = event.value;
-      if (event.type === "error") {
-        const value = event.value;
-        repairError = new Error(
-          typeof value === "string" ? value : value?.message || "Could not rebuild timeline.",
-        );
-        repairError.code = typeof value === "object" ? value?.code || null : null;
-      }
-    }
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffered += decoder.decode(value, { stream: true });
-      const lines = buffered.split("\n");
-      buffered = lines.pop() || "";
-      lines.forEach(handleLine);
-    }
-    if (buffered.trim()) handleLine(buffered);
-
-    if (repairError) throw repairError;
-    if (!completedRepair?.entry) {
-      throw new Error("Timeline repair ended before it returned a rebuilt timeline.");
-    }
-    return completedRepair;
-  },
-
   async getBrainstorm(storyId) {
     return api(`/api/stories/${encodeURIComponent(storyId)}/brainstorm`);
   },
@@ -237,24 +186,7 @@ export const storyApi = {
         }),
       },
     );
-    if (!response.ok || !response.body) {
-      throw await responseError(response);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffered += decoder.decode(value, { stream: true });
-      const lines = buffered.split("\n");
-      buffered = lines.pop() || "";
-      for (const line of lines) {
-        if (line.trim()) onEvent(JSON.parse(line));
-      }
-    }
-    if (buffered.trim()) onEvent(JSON.parse(buffered));
+    await readEventStream(response, onEvent);
   },
 
   async generateChapter({
@@ -298,22 +230,6 @@ export const storyApi = {
     }
     if (!response.body) throw new Error("The generation stream is missing.");
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffered += decoder.decode(value, { stream: true });
-      const lines = buffered.split("\n");
-      buffered = lines.pop() || "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        onEvent(JSON.parse(line));
-      }
-    }
-    if (buffered.trim()) {
-      onEvent(JSON.parse(buffered));
-    }
+    await readEventStream(response, onEvent);
   },
 };

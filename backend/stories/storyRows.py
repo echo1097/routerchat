@@ -126,6 +126,7 @@ def rowToStoryGeneration(row: sqlite3.Row) -> dict[str, Any]:
         "prompt_tokens": row["prompt_tokens"],
         "completion_tokens": row["completion_tokens"],
         "reasoning_tokens": row["reasoning_tokens"],
+        "cached_tokens": row["cached_tokens"],
         "total_tokens": row["total_tokens"],
         "cost": row["cost"],
         "provider_name": row["provider_name"],

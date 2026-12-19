@@ -1,5 +1,6 @@
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
+import { cacheLabel } from "../modelFormatting.js";
 
 const warningLevels = [
   { minPercent: 90, note: "Almost full", fillClass: "stroke-[#fca5a5] opacity-100", trackClass: "stroke-[#fca5a5]", noteClass: "text-[#fca5a5]" },
@@ -13,6 +14,17 @@ function getWarningLevel(percent) {
 
 export function ContextWindowMeter({ info, placement = "above" }) {
   const tooltipId = useId();
+  const [now, setNow] = useState(() => Date.now());
+  const expiresAt = info?.cache?.expiresAt;
+
+  useEffect(() => {
+    setNow(Date.now());
+    if (!expiresAt) return undefined;
+
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+
   if (!info) return null;
 
   const percent = Math.min(Math.max(info.percentFull, 0), 100);
@@ -80,6 +92,11 @@ export function ContextWindowMeter({ info, placement = "above" }) {
         <span className="block text-neutral-100">
           {info.displayUsage}
         </span>
+        {info.cache && (
+          <span className="block text-[11px] text-neutral-400">
+            {cacheLabel(info.cache, now)}
+          </span>
+        )}
         {warningLevel && (
           <span className={cx("block text-[11px]", warningLevel.noteClass)}>
             {warningLevel.note}

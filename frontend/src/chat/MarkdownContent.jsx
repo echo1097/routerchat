@@ -18,8 +18,7 @@ function markdownLinkText(children) {
   return "";
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ children, streaming, settledRef }) {
-
+export default memo(function MarkdownContent({ children, streaming, settledRef }) {
   const rehypePlugins = streaming ? [rehypeHighlight, streamWordsPlugin(settledRef)] : [rehypeHighlight];
 
   return (

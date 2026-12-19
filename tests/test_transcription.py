@@ -1,7 +1,6 @@
 import base64
 from contextlib import closing
 import unittest
-import sqlite3
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -11,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import backend.core.paths as paths
+from backend.core.database import getDb
 from backend.transcription import transcriptionRoutes
 from backend.transcription.transcriptionUsage import ensureTranscriptionUsageTable
 from backend.usage.usageDatabase import getUsageDb, initUsageDb
@@ -21,13 +21,12 @@ class TranscriptionTest(unittest.TestCase):
         self.settings = {"transcription_model": "test/transcribe"}
         self.tempDir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempDir.cleanup)
-        self.dbPath = Path(self.tempDir.name) / "transcription.sqlite3"
         pathPatch = patch.object(paths, "DB_PATH", Path(self.tempDir.name) / "routerchat.sqlite3")
         pathPatch.start()
         self.addCleanup(pathPatch.stop)
         with closing(getUsageDb()) as usageConn:
             initUsageDb(usageConn)
-        with closing(self.getDb()) as conn, conn:
+        with getDb() as conn:
             ensureTranscriptionUsageTable(conn)
         replacements = {
             "readOpenrouterKey": lambda: "test-key",
@@ -35,7 +34,6 @@ class TranscriptionTest(unittest.TestCase):
             "writeAppSetting": self.settings.__setitem__,
             "headersForKey": lambda key: {"Authorization": f"Bearer {key}"},
             "OPENROUTER_BASE_URL": "https://example.invalid",
-            "getDb": self.getDb,
             "utcNow": lambda: "2026-09-09T12:00:00Z",
         }
         for name, value in replacements.items():
@@ -95,11 +93,6 @@ class TranscriptionTest(unittest.TestCase):
         self.provider.request.assert_awaited_once()
         self.provider.get.assert_not_called()
 
-    def getDb(self):
-        conn = sqlite3.connect(self.dbPath)
-        conn.row_factory = sqlite3.Row
-        return conn
-
     def ledgerRows(self):
         with closing(getUsageDb()) as conn:
             return [dict(row) for row in conn.execute("SELECT * FROM usage_entries")]
@@ -109,7 +102,7 @@ class TranscriptionTest(unittest.TestCase):
             "text": "Hello", "usage": {"input_tokens": 100, "output_tokens": 20, "cost": 0.003, "seconds": 12},
         })
         self.assertEqual(self.client.post("/api/transcription", json=self.payload).status_code, 200)
-        with closing(self.getDb()) as conn, conn:
+        with getDb() as conn:
             row = conn.execute("SELECT * FROM transcription_usage").fetchone()
         self.assertEqual(row["model"], "test/transcribe")
         self.assertEqual(row["cost"], 0.003)
@@ -129,7 +122,7 @@ class TranscriptionTest(unittest.TestCase):
             "text": "", "usage": {"cost": 0.002, "seconds": 20},
         })
         self.assertEqual(self.client.post("/api/transcription", json=self.payload).status_code, 422)
-        with closing(self.getDb()) as conn, conn:
+        with getDb() as conn:
             row = conn.execute("SELECT * FROM transcription_usage").fetchone()
         self.assertEqual(row["cost"], 0.002)
         self.assertIsNone(row["total_tokens"])
@@ -139,7 +132,7 @@ class TranscriptionTest(unittest.TestCase):
         self.client.post("/api/transcription", json=self.payload)
         self.provider.request.return_value = httpx.Response(200, json={"text": "Hello", "usage": {"cost": 0}})
         self.client.post("/api/transcription", json=self.payload)
-        with closing(self.getDb()) as conn, conn:
+        with getDb() as conn:
             rows = conn.execute("SELECT * FROM transcription_usage ORDER BY rowid").fetchall()
         self.assertEqual(len(rows), 2)
         self.assertIsNone(rows[0]["cost"])

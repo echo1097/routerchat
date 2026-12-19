@@ -4,7 +4,6 @@ from typing import Any
 
 import httpx
 
-from backend.core.appSettings import hourPromptCacheEnabled, readAppSetting
 from backend.providers.anthropic import apiKey as keyStore
 from backend.providers.anthropic import models as modelStore
 from backend.providers.anthropic import requestBuilder, streamParser
@@ -78,13 +77,6 @@ class AnthropicProvider(Provider):
 
     def maxPdfPages(self, modelId: str) -> int | None:
         return modelStore.maxPdfPages(modelId)
-
-    def promptCacheControl(self) -> dict[str, Any] | None:
-        if bool(readAppSetting("disable_prompt_caching")):
-            return None
-        if hourPromptCacheEnabled():
-            return {"type": "ephemeral", "ttl": "1h"}
-        return {"type": "ephemeral"}
 
     def buildRequest(
         self, messages: list[dict[str, Any]], model: str, options: ChatOptions

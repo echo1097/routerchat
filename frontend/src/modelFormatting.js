@@ -68,6 +68,31 @@ export function getContextWindowInfo(contextTokens, contextLimit) {
   };
 }
 
+export function withUsageTime(usage) {
+  if (!usage) return null;
+  return { ...usage, created_at: usage.created_at ?? new Date().toISOString() };
+}
+
+export function getCacheInfo(usage, cacheMinutes) {
+  if (!usage || !cacheMinutes) return null;
+
+  const cachedTokens = toFiniteNumber(usage.cached_tokens) ?? 0;
+  const requestTime = Date.parse(usage.created_at);
+  const expiresAt = Number.isFinite(requestTime) ? requestTime + cacheMinutes * 60_000 : null;
+
+  return { cachedTokens, expiresAt };
+}
+
+export function cacheLabel(cache, now) {
+  if (!cache.cachedTokens) return "Cache not used";
+
+  const cachedText = `${formatTokens(cache.cachedTokens)} cached`;
+  if (cache.expiresAt === null) return cachedText;
+
+  const minutesLeft = Math.ceil((cache.expiresAt - now) / 60_000);
+  return minutesLeft > 0 ? `${cachedText} · ${minutesLeft}m left` : `${cachedText} · expired`;
+}
+
 export function priceLabel(model) {
   const prompt = Number(model.pricing?.prompt || 0) * 1000000;
   const completion = Number(model.pricing?.completion || 0) * 1000000;

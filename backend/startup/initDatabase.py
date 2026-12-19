@@ -21,7 +21,7 @@ def initDb() -> None:
         ensurePairedDevicesTable(conn)
         ensureTranscriptionUsageTable(conn)
 
-    with closing(getDb()) as mainConn, closing(getUsageDb()) as usageConn:
+    with getDb() as mainConn, closing(getUsageDb()) as usageConn:
         initUsageDb(usageConn)
         try:
             migrateLegacyUsage(mainConn, usageConn)

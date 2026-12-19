@@ -1,36 +1,41 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { providerApi } from "./providerApi.js";
 
-export function useModels() {
-  const [models, setModels] = useState([]);
+export function useModels({ providers, currentProviderId, usesActiveProvider, setStatus }) {
+  const [catalog, setCatalog] = useState(null);
   const [knownModels, setKnownModels] = useState([]);
   const latestRequestRef = useRef(0);
 
-  const fetchModels = useCallback(async (providerId) => {
-    const requestId = latestRequestRef.current + 1;
-    latestRequestRef.current = requestId;
-
+  const loadModels = useCallback(async () => {
+    const requestId = ++latestRequestRef.current;
     try {
-      const loaded = await providerApi.listModels(providerId);
-      if (requestId !== latestRequestRef.current) return null;
-
-      setModels(loaded);
-      return loaded;
+      const models = await providerApi.listModels(usesActiveProvider ? undefined : currentProviderId);
+      if (requestId === latestRequestRef.current) setCatalog({ providerId: currentProviderId, models });
     } catch (error) {
-      if (requestId !== latestRequestRef.current) return null;
-
-      setModels([]);
-      throw error;
+      if (requestId !== latestRequestRef.current) return;
+      setCatalog(null);
+      setStatus(error.message);
     }
-  }, []);
+  }, [currentProviderId, usesActiveProvider]);
 
-  const fetchKnownModels = useCallback(async (providerIds) => {
-    const lists = await Promise.all(
-      providerIds.map((providerId) => providerApi.listModels(providerId).catch(() => [])),
-    );
+  useEffect(() => {
+    loadModels();
+  }, [loadModels]);
 
-    setKnownModels(lists.flat());
-  }, []);
+  // History can contain other providers. The current catalog is already loaded above.
+  useEffect(() => {
+    let cancelled = false;
+    const others = providers.filter(({ id, hasKey }) => hasKey && id !== currentProviderId);
+    Promise.all(others.map(({ id }) => providerApi.listModels(id).catch(() => []))).then((lists) => {
+      if (!cancelled) setKnownModels(lists.flat());
+    });
+    return () => { cancelled = true; };
+  }, [currentProviderId, providers]);
 
-  return { models, knownModels, fetchModels, fetchKnownModels };
+  const models = useMemo(
+    () => catalog?.providerId === currentProviderId ? catalog.models : [],
+    [catalog, currentProviderId],
+  );
+  const chatModels = useMemo(() => [...models, ...knownModels], [models, knownModels]);
+  return { models, chatModels, loadModels };
 }

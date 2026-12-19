@@ -134,6 +134,8 @@ describe("save coordinator", () => {
       revision: 1,
     });
     expect(coordinator.getState("story", "chapter").state).toBe("saved");
+    await coordinator.flush("story", "chapter");
+    expect(calls).toHaveLength(1);
   });
 
   it("keeps saving after a conflict instead of 409ing forever", async () => {
@@ -190,6 +192,31 @@ describe("save coordinator", () => {
     await flushPromise;
   });
 
+  it("never rolls back a newer server revision when a late save returns", async () => {
+    const { calls, coordinator } = setupCoordinator();
+    coordinator.queueDraft("story", "chapter", "old edit", 0);
+    const saving = coordinator.flush("story", "chapter");
+    coordinator.rememberServerChapter(chapter("newer edit", 2));
+    calls[0].resolve(chapter("old edit", 1));
+
+    await expect(saving).resolves.toEqual(chapter("newer edit", 2));
+    expect(coordinator.getPendingDrafts()).toEqual([]);
+  });
+
+  it("does not save the same content twice when an in-flight edit is undone", async () => {
+    const { calls, coordinator } = setupCoordinator();
+    coordinator.queueDraft("story", "chapter", "original", 0);
+    const saving = coordinator.flush("story", "chapter");
+    coordinator.queueDraft("story", "chapter", "changed", 0);
+    coordinator.queueDraft("story", "chapter", "original", 0);
+    calls[0].resolve(chapter("original", 1));
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(calls).toHaveLength(1);
+    await expect(saving).resolves.toEqual(chapter("original", 1));
+    expect(coordinator.getPendingDrafts()).toEqual([]);
+  });
+
   it("keeps transient failures retryable", async () => {
     const { calls, coordinator } = setupCoordinator();
     coordinator.queueDraft("story", "chapter", "retry me", 0);
@@ -199,7 +226,7 @@ describe("save coordinator", () => {
     expect(coordinator.getDraft("story", "chapter")).toBe("retry me");
     expect(coordinator.getState("story", "chapter").state).toBe("failed");
 
-    const retryPromise = coordinator.retry("story", "chapter");
+    const retryPromise = coordinator.flush("story", "chapter");
     expect(calls).toHaveLength(2);
     calls[1].resolve(chapter("retry me", 1));
     await expect(retryPromise).resolves.toMatchObject({ revision: 1 });

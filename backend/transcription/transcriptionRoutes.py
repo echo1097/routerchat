@@ -1,7 +1,6 @@
 import base64
 import binascii
 import uuid
-from contextlib import closing
 from typing import Literal
 
 import httpx
@@ -64,7 +63,7 @@ async def transcribeAudio(payload: TranscriptionRequest):
         raise HTTPException(401, "Add an OpenRouter API key first.")
     requestId = str(uuid.uuid4())
     createdAt = utcNow()
-    with closing(getDb()) as conn, conn:
+    with getDb() as conn:
         conn.execute(
             "INSERT INTO transcription_usage (id, model, created_at) VALUES (?, ?, ?)",
             (requestId, modelId, createdAt),
@@ -82,7 +81,7 @@ async def transcribeAudio(payload: TranscriptionRequest):
     totalTokens = cleanNumber(usage.get("total_tokens"))
     if totalTokens is None and promptTokens is not None and completionTokens is not None:
         totalTokens = promptTokens + completionTokens
-    with closing(getDb()) as conn, conn:
+    with getDb() as conn:
         conn.execute(
             """UPDATE transcription_usage
                SET prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,

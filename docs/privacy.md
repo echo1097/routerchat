@@ -44,10 +44,6 @@ These connections reveal your IP address and basic browser details, the same way
 
 * The changelog opens on its own the first time you use a new version. Whenever it opens, it fetches the latest release notes from GitHub.
 
-### Icon fonts (Flaticon)
-
-* The interface loads its icon fonts from `cdn-uicons.flaticon.com` every time it opens, even before you enter an API key.
-
 ### Website icons
 
 * When RouterChat shows source links or citations, it may fetch the small icon for each website. This can happen with web search off, for example when you reopen an older chat.

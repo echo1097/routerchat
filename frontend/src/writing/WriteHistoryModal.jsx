@@ -49,7 +49,7 @@ const LORE_GROUPS = [
   { kind: "Excluded", label: "Entries excluded", icon: EyeOff },
 ];
 
-export function WriteHistoryModal({ open, entries, title, onClose }) {
+export default function WriteHistoryModal({ open, entries, title, onClose }) {
   const [rendered, setRendered] = useState(open);
   const [phase, setPhase] = useState(open ? "open" : "closed");
   const [selectedRunId, setSelectedRunId] = useState(null);

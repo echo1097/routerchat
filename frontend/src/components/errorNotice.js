@@ -1,3 +1,5 @@
+import { isAuthRequired } from "../devices/authLost.js";
+
 const BILLING_LINKS = {
   OpenRouter: "https://openrouter.ai/settings/credits",
   Anthropic: "https://console.anthropic.com/settings/billing",
@@ -31,4 +33,24 @@ export function liveErrorNotice(value, fallbackMessage = "Try again.") {
 
   const message = typeof value === "string" && value.trim() ? value : fallbackMessage;
   return { kind: "unknown", title: FALLBACK_TITLE, message, provider: null };
+}
+
+export function requestErrorNotice(error) {
+  if (error.code === "chat_revision_conflict") {
+    return liveErrorNotice(error.payload?.detail);
+  }
+  if (error instanceof TypeError) {
+    return {
+      kind: "unknown",
+      title: "Couldn't reach RouterChat",
+      message: "The RouterChat backend isn't responding. Make sure it's running, then try again.",
+    };
+  }
+  if (isAuthRequired(error.code)) {
+    return { kind: "unknown", title: "This device isn't authorized", message: error.message };
+  }
+  if (error.status === 401) {
+    return { kind: "badKey", title: "API key missing", message: error.message };
+  }
+  return liveErrorNotice(error.message);
 }

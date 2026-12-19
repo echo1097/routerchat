@@ -165,3 +165,41 @@ test("does not reserve layout space for words the reveal has not reached", async
   //and it all arrives once the cursor drains the backlog
   await expect.poll(() => assistant.locator(".t-stream-w").count(), { timeout: 5000 }).toBe(200);
 });
+
+for (const scrollUp of [false, true]) {
+  const behavior = scrollUp ? "leaves the reader at the top" : "keeps the last reply in view";
+  test("loading Markdown late " + behavior, async ({ page }) => {
+    // On a tall screen the plain-text fallback fits. Only the formatted reply overflows.
+    if (!scrollUp) await page.setViewportSize({ width: 1440, height: 1100 });
+    const content = Array.from({ length: 90 }, (_, i) => "## Part " + i + "\n\nParagraph " + i).join("\n\n");
+    await installChatApi(page, [{ id: "long", role: "assistant", content }]);
+    let resume;
+    const paused = new Promise((resolve) => { resume = resolve; });
+    await page.route("**/chat/MarkdownContent.jsx*", async (route) => {
+      await paused;
+      await route.continue();
+    });
+    await page.goto("/");
+    await page.getByText("Test chat", { exact: true }).first().click();
+    const reply = page.locator(".chat-reply");
+    const scroller = page.locator("section").filter({ has: reply }).last();
+    const position = () => scroller.evaluate((node) => ({
+      top: node.scrollTop,
+      gap: node.scrollHeight - node.clientHeight - node.scrollTop,
+    }));
+    await expect(reply).toContainText("## Part 89");
+    if (scrollUp) {
+      await expect.poll(async () => (await position()).top).toBeGreaterThan(0);
+      await scroller.dispatchEvent("wheel", { deltaY: -100 });
+      await scroller.evaluate((node) => node.scrollTo(0, 0));
+    } else {
+      await expect.poll(position).toEqual({ top: 0, gap: 0 });
+    }
+    resume();
+    await expect(reply.getByRole("heading", { name: "Part 89" })).toBeVisible();
+    // Let resize observers and their animation frame run before checking the scroll position.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const { top, gap } = await position();
+    expect(scrollUp ? top : gap).toBeLessThan(2);
+  });
+}

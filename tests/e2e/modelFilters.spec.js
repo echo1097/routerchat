@@ -14,7 +14,11 @@ const models = [
 test("hides batch models from the model list when disabled", async ({ page }) => {
   const fixture = await installWriteApi(page);
   const patches = [];
-  await page.route("**/api/models", (route) => route.fulfill({ json: { models } }));
+  let modelRequests = 0;
+  await page.route("**/api/models", (route) => {
+    modelRequests += 1;
+    return route.fulfill({ json: { models } });
+  });
   await page.route("**/api/settings", (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     const body = route.request().postDataJSON();
@@ -39,6 +43,7 @@ test("hides batch models from the model list when disabled", async ({ page }) =>
 
   await batchSwitch.click();
   await expect(modelsPage).toContainText("Test model (batch)");
+  expect(modelRequests).toBe(1);
 });
 
 test("turns prompt caching off from the api settings", async ({ page }) => {
@@ -62,6 +67,32 @@ test("turns prompt caching off from the api settings", async ({ page }) => {
   await cachingSwitch.click();
   await expect.poll(() => patches).toContainEqual({ disable_prompt_caching: true });
   await expect(cachingSwitch).toBeChecked();
+});
+
+test("routing switches exclude each other and the navigation bar stays local", async ({ page }) => {
+  const fixture = await installWriteApi(page);
+  const patches = [];
+  await page.route("**/api/settings", (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    const patch = route.request().postDataJSON();
+    patches.push(patch);
+    return route.fulfill({ json: patch });
+  });
+  await fixture.open();
+  await page.locator('[data-tour="model-button"]').click();
+  await page.getByRole("menuitem", { name: /Settings/ }).click();
+  const turbo = page.getByRole("switch", { name: "Turbo" });
+  const cheapest = page.getByRole("switch", { name: "Cheapest first" });
+  await cheapest.click();
+  await expect(cheapest).toBeChecked();
+  await turbo.click();
+  await expect(turbo).toBeChecked();
+  await expect(cheapest).not.toBeChecked();
+  await openSettingsPage(page, "Interface");
+  await page.getByRole("switch", { name: "Navigation bar" }).click();
+  const local = await page.evaluate(() => JSON.parse(localStorage.getItem("routerchat.appSettings")));
+  expect(local).toMatchObject({ nitro_mode: true, cheapest_mode: false, show_prompt_navigation_rail: false });
+  expect(patches).toEqual([{ cheapest_mode: true }, { nitro_mode: true }]);
 });
 
 test("shows model names without the maker prefix and the maker underneath", async ({ page }) => {

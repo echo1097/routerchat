@@ -1,13 +1,10 @@
 import {
-  readLocalAppSettings,
   pickOpeningMessage,
-  PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
   readLocalChatFolders,
   clearLocalChatFolders,
-  writeLocalAppSettings,
 } from "./localStorage.js";
 import { readPromptDraft, savePromptDraft } from "./promptDraft.js";
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { newSettings, DEFAULT_MODEL } from "./settings/settingsDefaults.js";
 import { parseRoute, storyRoute, routePath, chatRoute } from "./routing.js";
 import { useTour } from "./tour/useTour.js";
@@ -17,14 +14,15 @@ import { useAttachments } from "./attachments/useAttachments.js";
 import { totalAttachmentBytes } from "./attachments/attachmentsApi.js";
 import {
   supportsImageInput,
+  supportsThinking,
+  resolveReasoningEffort,
   requiresThinking,
   effectiveThinkingEnabled,
   reasoningEffortLabel,
 } from "./modelReasoning.js";
-import { createNavigationCoordinator } from "./writing/navigationCoordinator.js";
-import { createSaveCoordinator } from "./writing/saveCoordinator.js";
+import { useBrainstorm } from "./brainstorm/useBrainstorm.js";
+import { useChapterDrafts } from "./writing/useChapterDrafts.js";
 import { storyApi } from "./writing/storyApi.js";
-import { useRafScroller } from "./streamScroll.js";
 import {
   chapterRunTargetsOpenChapter,
   loadSettledGeneration,
@@ -42,17 +40,23 @@ import {
   getModelContextLimit,
   toFiniteNumber,
   getContextWindowInfo,
+  getCacheInfo,
+  withUsageTime,
   isFreeModel,
   isBatchModel,
   promptModelName,
 } from "./modelFormatting.js";
-import { api, responseError, responseErrorDetail } from "./api.js";
+import { api, responseErrorDetail } from "./api.js";
 import { useProviders } from "./providers/useProviders.js";
 import { useModels } from "./providers/useModels.js";
 import { exportFileName, shortTitle, storyExportFileName } from "./textFormatting.js";
-import { updateLorebookStream } from "./lorebook/lorebookUpdateApi.js";
-import { repairLorebook as repairLorebookStream } from "./lorebook/repairLorebookApi.js";
-import { generateLorebookEntry as generateLorebookEntryStream } from "./lorebook/generateEntryApi.js";
+import {
+  generateLorebookEntry as generateLorebookEntryStream,
+  repairLorebook as repairLorebookStream,
+  repairTimeline as repairTimelineStream,
+  updateLorebookStream,
+} from "./lorebook/lorebookApi.js";
+import { useChatStream } from "./chat/useChatStream.js";
 import { useFileDrop } from "./attachments/useFileDrop.js";
 import { StoryRail } from "./sidebar/StoryRail.jsx";
 import { ConversationRail } from "./sidebar/ConversationRail.jsx";
@@ -61,7 +65,6 @@ import { cx, CONTROL_MOTION } from "./uiShared.js";
 import { Menu } from "lucide-react";
 import HelpTourButton from "./HelpTourButton.jsx";
 import { TemporaryChatButton, TemporaryChatMarker } from "./chat/TemporaryChatButton.jsx";
-import StoryBrainstorm from "./brainstorm/StoryBrainstorm.jsx";
 import { ContextWindowMeter } from "./components/ContextWindowMeter.jsx";
 import { StoryWorkspace } from "./writing/StoryWorkspace.jsx";
 import { LOREBOOK_PHASE_LABELS } from "./writing/WriteOperationStatus.jsx";
@@ -70,14 +73,12 @@ import { PromptNavigationRail } from "./chat/PromptNavigationRail.jsx";
 import { EmptyChatState } from "./chat/EmptyChatState.jsx";
 import { WriteLanding } from "./writing/WriteLanding.jsx";
 import { Composer } from "./composer/Composer.jsx";
-import { SettingsDrawer } from "./settings/SettingsDrawer.jsx";
 import { ConfirmModal } from "./components/ConfirmModal.jsx";
 import { ErrorNotice } from "./components/ErrorNotice.jsx";
-import { liveErrorNotice } from "./components/errorNotice.js";
+import { liveErrorNotice, requestErrorNotice } from "./components/errorNotice.js";
 import { NewStoryModal } from "./writing/NewStoryModal.jsx";
 import NotificationStack from "./notifications/NotificationStack.jsx";
-import TourOverlay from "./tour/TourOverlay.jsx";
-import { checkForUpdate, clearUpdateCheck } from "./updates/updateCheck.js";
+import { useAppSettings } from "./settings/useAppSettings.js";
 import { TosLoadingScreen, TosUnavailableScreen, TosGateModal } from "./TosGate.jsx";
 import { PairScreen } from "./devices/PairScreen.jsx";
 import { isPhoneBrowser } from "./devices/phoneBrowser.js";
@@ -87,8 +88,11 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
 import "./styles.css";
 
+const TourOverlay = lazy(() => import("./tour/TourOverlay.jsx"));
+const StoryBrainstorm = lazy(() => import("./brainstorm/StoryBrainstorm.jsx"));
+const SettingsDrawer = lazy(() => import("./settings/SettingsDrawer.jsx"));
+
 function App() {
-  const localAppSettings = readLocalAppSettings();
   const [chats, setChats] = useState([]);
   const [folders, setFolders] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -99,19 +103,13 @@ function App() {
   const [chapters, setChapters] = useState([]);
   const [lorebookEntries, setLorebookEntries] = useState([]);
   const [lorebookUpdating, setLorebookUpdating] = useState(false);
-  const [brainstormNodes, setBrainstormNodes] = useState([]);
-  const [brainstormEdges, setBrainstormEdges] = useState([]);
-  const [brainstormViewport, setBrainstormViewport] = useState({ x: 0, y: 0, zoom: 1 });
-  const [brainstormPrompt, setBrainstormPrompt] = useState("");
-  const [latestBrainstormGeneration, setLatestBrainstormGeneration] = useState(null);
   const [activeStoryId, setActiveStoryId] = useState(null);
   const [activeChapterId, setActiveChapterId] = useState(null);
   const [storyWorkspaceView, setStoryWorkspaceView] = useState("chapter");
-  const [chapterContent, setChapterContent] = useState("");
+  const [chapterContent, setCanvasContent] = useState("");
   const [chapterSaveState, setChapterSaveState] = useState("");
   const [storyGenerationStatus, setStoryGenerationStatus] = useState("");
   const [writeErrorNotice, setWriteErrorNotice] = useState(null);
-  const [brainstormErrorNotice, setBrainstormErrorNotice] = useState(null);
   //true only while a new chapter is streaming prose into the canvas, edit runs never touch it
   const [canvasStreaming, setCanvasStreaming] = useState(false);
   const [writeReasoning, setWriteReasoning] = useState({ text: "", streaming: false, durationMs: null });
@@ -128,27 +126,7 @@ function App() {
   const [temporaryChat, setTemporaryChat] = useState(false);
   const [tempChatId, setTempChatId] = useState(null);
   const [settings, setSettings] = useState(newSettings);
-  const [chatSystemPrompt, setChatSystemPrompt] = useState("");
-  const [defaultModel, setDefaultModel] = useState(DEFAULT_MODEL);
-  const [generateChatName, setGenerateChatName] = useState(
-    Boolean(localAppSettings.generate_chat_name),
-  );
   const [namingChatId, setNamingChatId] = useState(null);
-  const [hideFreeModels, setHideFreeModels] = useState(Boolean(localAppSettings.hide_free_models));
-  const [hideBatchModels, setHideBatchModels] = useState(Boolean(localAppSettings.hide_batch_models));
-  const [disablePromptCaching, setDisablePromptCaching] = useState(
-    Boolean(localAppSettings.disable_prompt_caching),
-  );
-  const [hourPromptCache, setHourPromptCache] = useState(localAppSettings.hour_prompt_cache !== false);
-  const [updateChecks, setUpdateChecks] = useState(localAppSettings.update_checks !== false);
-  const [nitroMode, setNitroMode] = useState(Boolean(localAppSettings.nitro_mode));
-  const [cheapestMode, setCheapestMode] = useState(Boolean(localAppSettings.cheapest_mode));
-  const [privacyMode, setPrivacyMode] = useState(Boolean(localAppSettings.privacy_mode));
-  const [zdrMode, setZdrMode] = useState(Boolean(localAppSettings.zdr_mode));
-  const [smoothStreaming, setSmoothStreaming] = useState(Boolean(localAppSettings.smooth_streaming));
-  const [showPromptNavigationRail, setShowPromptNavigationRail] = useState(
-    localAppSettings.show_prompt_navigation_rail !== false,
-  );
   const [prompt, setPrompt] = useState(readPromptDraft);
 
   useEffect(() => {
@@ -157,7 +135,8 @@ function App() {
 
   const [openingMessage] = useState(() => pickOpeningMessage());
   const [writingOpeningMessage] = useState(() => pickOpeningMessage("write"));
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Mount on first open, then keep the drawer alive for draft saves and exit transitions.
+  const [settingsOpen, setSettingsOpen] = useState(null);
   const [railOpen, setRailOpen] = useState(false);
   const [chatMode, setChatMode] = useState(() => {
     const route = parseRoute();
@@ -173,20 +152,27 @@ function App() {
 
   useEffect(() => {
     setWriteErrorNotice(null);
-    setBrainstormErrorNotice(null);
   }, [activeStoryId, activeChapterId]);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [streamingMessageId, setStreamingMessageId] = useState(null);
-  const [reasoningStreamingMessageId, setReasoningStreamingMessageId] = useState(null);
-  const [searchingMessageId, setSearchingMessageId] = useState(null);
-  const [reasoningDurations, setReasoningDurations] = useState({});
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [newStoryDialogOpen, setNewStoryDialogOpen] = useState(false);
   const [temporaryTourStory, setTemporaryTourStory] = useState(null);
   const tour = useTour();
   const writeTour = useTour(WRITE_TOUR_STEPS);
+  const activeTour = writeTour.isActive ? writeTour : tour;
+  const finishTour = writeTour.isActive ? finishWriteTour : tour.finish;
   const { notifications, setStatus, showToast } = useNotifications();
+  const {
+    preferences, updatePreference, loadAppSettings, defaultModel, updateDefaultModel,
+    chatSystemPrompt, saveChatSystemPrompt,
+  } = useAppSettings({ setSettings, setStatus, showToast });
+  const {
+    nitro_mode: nitroMode,
+    hide_free_models: hideFreeModels,
+    hide_batch_models: hideBatchModels,
+    smooth_streaming: smoothStreaming,
+  } = preferences;
   const [chatProviderId, setChatProviderId] = useState(null);
   const [storyProviderId, setStoryProviderId] = useState(null);
   const {
@@ -200,13 +186,6 @@ function App() {
   } = useProviders({
     onError: (error) => setStatus(error.message),
   });
-  const { models, knownModels, fetchModels, fetchKnownModels } = useModels();
-  const chatModels = useMemo(() => [...models, ...knownModels], [models, knownModels]);
-  const keyedProviderIds = providers.filter((provider) => provider.hasKey).map((provider) => provider.id).join(",");
-
-  useEffect(() => {
-    if (keyedProviderIds) fetchKnownModels(keyedProviderIds.split(","));
-  }, [keyedProviderIds, fetchKnownModels]);
   const [tourForceThinking, setTourForceThinking] = useState(false);
   const [tourSampleChatActive, setTourSampleChatActive] = useState(false);
   const abortRef = useRef(null);
@@ -216,166 +195,33 @@ function App() {
   const generateStoryChapterRef = useRef(null);
   const routeRef = useRef(parseRoute());
   const initialRouteHandledRef = useRef(false);
-  const appSettingsLoadedRef = useRef(false);
-  const latestChatLoadRef = useRef(0);
-  const latestStoryLoadRef = useRef(0);
-  const brainstormLoadedStoryIdRef = useRef(null);
+  const navigationRef = useRef(0);
   const temporaryTourStoryIdRef = useRef(null);
-  const defaultModelRef = useRef(DEFAULT_MODEL);
   const skipNextStoryAutoloadRef = useRef(false);
   const tempChatIdRef = useRef(null);
-  const reasoningStartedAtRef = useRef({});
   const writeReasoningStartedAtRef = useRef(null);
   const writeReasoningStreamingRef = useRef(false);
   const lorebookReasoningStartedAtRef = useRef(null);
   const streamRef = useRef(null);
   const previousRailStateRef = useRef(null);
-  const brainstormViewportTimeoutRef = useRef(null);
-  const brainstormPromptNodeIdRef = useRef(null);
-  const brainstormStreamingRef = useRef(false);
   const chapterContentRef = useRef("");
   const chaptersRef = useRef([]);
   const activeStoryIdRef = useRef(null);
   const activeChapterIdRef = useRef(null);
-  const chapterCanvasScrollPositionsRef = useRef(new Map());
   const storyWorkspaceViewRef = useRef("chapter");
-  const navigationCoordinatorRef = useRef(null);
-  const chapterSaveCoordinatorRef = useRef(null);
+  const {
+    chapterSaveCoordinator, mergeServerChapters, updateChapterMetadata,
+    chapterCanvasScrollPosition, rememberChapterCanvasScroll,
+  } = useChapterDrafts({ activeStoryIdRef, activeChapterIdRef, setChapters, setChapterSaveState, setStatus });
 
-  if (!navigationCoordinatorRef.current) {
-    navigationCoordinatorRef.current = createNavigationCoordinator();
-  }
+  const brainstorm = useBrainstorm({
+    activeStoryId, activeChapterId, activeStoryIdRef, settings, isStreaming, setIsStreaming,
+    abortRef, setStatus, showToast, setConfirmDialog,
+  });
 
-  if (!chapterSaveCoordinatorRef.current) {
-    chapterSaveCoordinatorRef.current = createSaveCoordinator({
-      saveChapter: ({ storyId, chapterId, content, revision }) => (
-        storyApi.saveChapterContent(storyId, chapterId, content, revision)
-      ),
-      onStateChange: (snapshot) => {
-        if (snapshot.confirmedChapter) {
-          setChapters((current) => current.map((chapter) => {
-            if (chapter.id !== snapshot.chapterId) return chapter;
-            const nextChapter = snapshot.confirmedChapter;
-            if (!snapshot.draft) return nextChapter;
-            const draftContent = snapshot.draft.content;
-            return {
-              ...nextChapter,
-              content: draftContent,
-              word_count: draftContent.trim() ? draftContent.trim().split(/\s+/).length : 0,
-            };
-          }));
-        }
-
-        if (
-          snapshot.storyId !== activeStoryIdRef.current
-          || snapshot.chapterId !== activeChapterIdRef.current
-        ) return;
-
-        const labels = {
-          queued: "Saving",
-          saving: "Saving",
-          saved: "Saved",
-          failed: "Save failed",
-        };
-        setChapterSaveState(labels[snapshot.state] || "");
-        if (snapshot.state === "failed" && snapshot.error) {
-          setStatus(snapshot.error.message);
-        }
-      },
-    });
-  }
-
-  const chapterSaveCoordinator = chapterSaveCoordinatorRef.current;
-
-  function chapterCanvasScrollKey(storyId, chapterId) {
-    return `${storyId}/${chapterId}`;
-  }
-
-  function chapterCanvasScrollPosition(storyId, chapterId) {
-    if (!storyId || !chapterId) return 0;
-    return chapterCanvasScrollPositionsRef.current.get(
-      chapterCanvasScrollKey(storyId, chapterId),
-    ) || 0;
-  }
-
-  function rememberChapterCanvasScroll(storyId, chapterId, scrollTop) {
-    if (!storyId || !chapterId || !Number.isFinite(scrollTop)) return;
-    chapterCanvasScrollPositionsRef.current.set(
-      chapterCanvasScrollKey(storyId, chapterId),
-      scrollTop,
-    );
-  }
-
-  function persistPendingChapterDrafts() {
-    const pendingDrafts = chapterSaveCoordinator.getPendingDrafts();
-    try {
-      if (pendingDrafts.length > 0) {
-        window.sessionStorage.setItem(
-          PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
-          JSON.stringify(pendingDrafts),
-        );
-      } else {
-        window.sessionStorage.removeItem(PENDING_CHAPTER_DRAFTS_STORAGE_KEY);
-      }
-    } catch {
-      //storage can be unavailable in private browser modes and thats fine
-    }
-  }
-
-  function restorePendingChapterDrafts(nextChapters) {
-    let storedDrafts = [];
-    try {
-      storedDrafts = JSON.parse(
-        window.sessionStorage.getItem(PENDING_CHAPTER_DRAFTS_STORAGE_KEY) || "[]",
-      );
-    } catch {
-      storedDrafts = [];
-    }
-
-    if (!Array.isArray(storedDrafts) || storedDrafts.length === 0) return;
-
-    const restoredKeys = new Set();
-    for (const draft of storedDrafts) {
-      const chapter = nextChapters.find(
-        (item) => item.id === draft.chapterId && item.story_id === draft.storyId,
-      );
-      if (!chapter) continue;
-
-      chapterSaveCoordinator.rememberServerChapter(chapter);
-      const key = `${draft.storyId}/${draft.chapterId}`;
-      const draftBaseRevision = Number.isInteger(draft.baseRevision)
-        ? draft.baseRevision
-        : chapter.revision;
-      //a stored draft the server has already moved past is not worth restoring, it would only fight whatever moved it
-      const draftIsStale = Number(draftBaseRevision) < Number(chapter.revision);
-      if (!chapterSaveCoordinator.getDraft(draft.storyId, draft.chapterId) && !draftIsStale) {
-        if (chapter.content !== draft.content) {
-          chapterSaveCoordinator.queueDraft(
-            draft.storyId,
-            draft.chapterId,
-            String(draft.content || ""),
-            draftBaseRevision,
-          );
-        }
-      }
-      restoredKeys.add(key);
-    }
-
-    const remainingDrafts = storedDrafts.filter(
-      (draft) => !restoredKeys.has(`${draft.storyId}/${draft.chapterId}`),
-    );
-    try {
-      if (remainingDrafts.length > 0) {
-        window.sessionStorage.setItem(
-          PENDING_CHAPTER_DRAFTS_STORAGE_KEY,
-          JSON.stringify(remainingDrafts),
-        );
-      } else {
-        window.sessionStorage.removeItem(PENDING_CHAPTER_DRAFTS_STORAGE_KEY);
-      }
-    } catch {
-      //storage can be unavailable in private browser modes and thats fine
-    }
+  function setChapterContent(content) {
+    chapterContentRef.current = content;
+    setCanvasContent(content);
   }
 
   useEffect(() => {
@@ -385,31 +231,8 @@ function App() {
     storyWorkspaceViewRef.current = storyWorkspaceView;
   }, [activeStoryId, activeChapterId, chapters, storyWorkspaceView]);
 
-  useEffect(() => {
-    function handlePageHide() {
-      persistPendingChapterDrafts();
-    }
-
-    window.addEventListener("pagehide", handlePageHide);
-    return () => {
-      window.removeEventListener("pagehide", handlePageHide);
-      persistPendingChapterDrafts();
-      chapterSaveCoordinator.dispose({ abandon: true });
-      window.clearTimeout(brainstormViewportTimeoutRef.current);
-    };
-  }, []);
-
-  const {
-    isNearBottom,
-    markUserScroll,
-    markWheelIntent,
-    markTouchStart,
-    markTouchMove,
-    scrollToBottom,
-    startFollowing,
-    followRef,
-  } =
-    useRafScroller(streamRef);
+  const { streamState, startChatStream, readChatStream, finishChatStream, showChatError } =
+    useChatStream(setMessages);
 
   useEffect(() => {
     tempChatIdRef.current = tempChatId;
@@ -472,51 +295,47 @@ function App() {
     window.history[replace ? "replaceState" : "pushState"]({ route }, "", nextPath);
   }
 
-  function beginNavigationIntent() {
-    return navigationCoordinatorRef.current.begin();
+  // A newer selection supersedes all pending chat, story and chapter loads.
+  function beginNavigation() {
+    const intent = ++navigationRef.current;
+    return () => intent === navigationRef.current;
   }
 
-  function navigationIntentIsCurrent(intentId) {
-    return navigationCoordinatorRef.current.isCurrent(intentId);
-  }
-
-  function currentNavigationIntent() {
-    return navigationCoordinatorRef.current.current();
-  }
-
-  function setCommittedWriteSelection({ storyId, chapterId, workspaceView, chapters: nextChapters, lorebook, generation, story, chapter }) {
-    const nextView = ["lorebook", "brainstorm"].includes(workspaceView)
-      ? workspaceView
-      : "chapter";
-    const nextChapter = chapter || nextChapters.find((item) => item.id === chapterId) || null;
-
-    if (storyId !== activeStoryIdRef.current && brainstormLoadedStoryIdRef.current !== storyId) {
-      brainstormLoadedStoryIdRef.current = null;
-      setBrainstormNodes([]);
-      setBrainstormEdges([]);
-      setBrainstormViewport({ x: 0, y: 0, zoom: 1 });
-      setLatestBrainstormGeneration(null);
-    }
-
-    activeStoryIdRef.current = storyId;
-    activeChapterIdRef.current = nextChapter?.id || null;
-    storyWorkspaceViewRef.current = nextView;
+  function commitChapterSelection(nextChapters, chapter, view = "chapter") {
+    const content = chapter?.content || "";
     chaptersRef.current = nextChapters;
-    setActiveStoryId(storyId);
+    activeChapterIdRef.current = chapter?.id || null;
+    storyWorkspaceViewRef.current = view;
     setChapters(nextChapters);
-    setLorebookEntries(lorebook || []);
-    setLatestStoryGeneration(generation || null);
-    setActiveChapterId(nextChapter?.id || null);
-    setChapterContent(nextChapter?.content || "");
-    setWriteHistoryEntries(nextChapter?.history || []);
-    chapterContentRef.current = nextChapter?.content || "";
+    setActiveChapterId(chapter?.id || null);
+    setStoryWorkspaceView(view);
+    setChapterContent(content);
+    setWriteHistoryEntries(chapter?.history || []);
     setChapterSaveState("");
-    setStoryWorkspaceView(nextView);
+  }
+
+  function clearStory() {
+    activeStoryIdRef.current = null;
+    setActiveStoryId(null);
+    setStoryProviderId(null);
+    commitChapterSelection([], null);
+    setLorebookEntries([]);
+    setLatestStoryGeneration(null);
+    brainstorm.clearUnlessLoaded();
+  }
+
+  function commitStoryBundle({ story, chapters, chapter, lorebook, generation }, view = "chapter") {
+    if (story.id !== activeStoryIdRef.current) brainstorm.clearUnlessLoaded(story.id);
+    activeStoryIdRef.current = story.id;
+    setActiveStoryId(story.id);
+    commitChapterSelection(chapters, chapter, view);
+    setLorebookEntries(lorebook);
+    setLatestStoryGeneration(generation);
     setStoryProviderId(story.provider || null);
     setSettings({
-      model: story.model,
-      temperature: story.temperature,
-      max_tokens: story.max_tokens,
+      model: story.model ?? newSettings.model,
+      temperature: story.temperature ?? newSettings.temperature,
+      max_tokens: story.max_tokens ?? newSettings.max_tokens,
       system_prompt: story.system_prompt || "",
       thinking_enabled: Boolean(story.thinking_enabled),
       reasoning_effort: story.reasoning_effort || "medium",
@@ -529,7 +348,7 @@ function App() {
   }
 
   function hasActiveWriteGeneration() {
-    if (brainstormStreamingRef.current) return true;
+    if (brainstorm.streamingRef.current) return true;
     const status = writeGenerationRunRef.current?.status;
     return ["preparing", "streaming", "applying", "reconciling"].includes(status);
   }
@@ -542,7 +361,7 @@ function App() {
 
   function generationRunOwnsVisibleWorkspace(run) {
     return writeGenerationRunRef.current === run
-      && run.navigationIntent === currentNavigationIntent()
+      && run.navigationIntent === navigationRef.current
       && activeStoryIdRef.current === run.storyId;
   }
 
@@ -555,7 +374,7 @@ function App() {
   }
 
   async function reconcileGenerationRun(run) {
-    if (run.navigationIntent !== currentNavigationIntent()) return;
+    if (run.navigationIntent !== navigationRef.current) return;
     const payload = await loadSettledGeneration(run, {
       getStatus: (currentRun) => storyApi.getGenerationStatus(currentRun),
       getStory: (storyId) => storyApi.getStory(storyId),
@@ -563,10 +382,9 @@ function App() {
     });
     if (!payload) return;
     const nextChapters = payload.chapters || [];
-    nextChapters.forEach((chapter) => chapterSaveCoordinator.rememberServerChapter(chapter));
 
     if (activeStoryIdRef.current !== run.storyId) return;
-    const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
+    const visibleChapters = mergeServerChapters(nextChapters);
     setChapters(visibleChapters);
     setLorebookEntries(payload.lorebook || []);
     setLatestStoryGeneration(payload.latest_generation || null);
@@ -576,32 +394,29 @@ function App() {
     if (!targetChapter) return;
     setChapterContent(targetChapter.content || "");
     setWriteHistoryEntries(targetChapter.history || []);
-    chapterContentRef.current = targetChapter.content || "";
   }
 
-  async function closeTempForRouteChange(nextRoute, navigationIntent = null) {
+  async function closeTempForRouteChange(nextRoute) {
     const currentRoute = routeRef.current;
     const chatId = tempChatIdRef.current;
     if (currentRoute?.page !== "temp" || !chatId) return;
     if (nextRoute?.page === "temp" && nextRoute.chatId === chatId) return;
     await closeTemporaryChat(chatId);
-    if (navigationIntent !== null && !navigationIntentIsCurrent(navigationIntent)) return false;
-    return true;
   }
 
   async function navigateToChat(chat, { replace = false } = {}) {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     const nextRoute = chatRoute(chat);
     try {
       await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
     } catch (error) {
       setStatus(error.message);
       return;
     }
-    await closeTempForRouteChange(nextRoute, navigationIntent);
-    if (!navigationIntentIsCurrent(navigationIntent)) return;
+    await closeTempForRouteChange(nextRoute);
+    if (!isCurrent()) return;
     writeRoute(nextRoute, { replace });
     setChatMode("chat");
   }
@@ -622,6 +437,9 @@ function App() {
   const currentProviderId = currentProvider.id;
   const usesActiveProvider = currentProviderId === activeProvider.id;
   const currentProviderHasKey = usesActiveProvider ? keyStatus.has_key : Boolean(currentProvider.hasKey);
+  const { models, chatModels, loadModels } = useModels({
+    providers, currentProviderId, usesActiveProvider, setStatus,
+  });
   const earlierAttachmentBytes = activeMessages.reduce(
     (total, message) => total + totalAttachmentBytes(message.attachments),
     0,
@@ -649,7 +467,7 @@ function App() {
     const contextLimit = getModelContextLimit(selectedModel);
     const latestItemWithUsage = isWritingMode
       ? storyWorkspaceView === "brainstorm"
-        ? latestBrainstormGeneration
+        ? brainstorm.latestGeneration
         : latestStoryGeneration
       : [...activeMessages]
           .reverse()
@@ -671,11 +489,16 @@ function App() {
           : null
       );
 
-    return getContextWindowInfo(
+    const contextInfo = getContextWindowInfo(
       isWritingMode && contextTokens === null ? 0 : contextTokens,
       contextLimit,
     );
-  }, [activeMessages, isWritingMode, latestBrainstormGeneration, latestStoryGeneration, models, settings.model, storyWorkspaceView]);
+    if (!contextInfo) return null;
+
+    const cacheMinutes = preferences.disable_prompt_caching ? 0 : preferences.hour_prompt_cache ? 60 : 5;
+
+    return { ...contextInfo, cache: getCacheInfo(latestItemWithUsage, cacheMinutes) };
+  }, [activeMessages, isWritingMode, brainstorm.latestGeneration, latestStoryGeneration, models, settings.model, storyWorkspaceView, preferences.disable_prompt_caching, preferences.hour_prompt_cache]);
 
   const loadChats = useCallback(async () => {
     const payload = await api("/api/chats");
@@ -718,84 +541,24 @@ function App() {
     }
   }, []);
 
-  function chapterWithCoordinatorState(chapter) {
-    const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
-      chapter.story_id,
-      chapter.id,
-    ) || chapter;
-    const draftContent = chapterSaveCoordinator.getDraft(chapter.story_id, chapter.id);
-    if (draftContent === null) return confirmedChapter;
-
-    return {
-      ...confirmedChapter,
-      content: draftContent,
-      word_count: draftContent.trim() ? draftContent.trim().split(/\s+/).length : 0,
-    };
-  }
-
-  async function loadStoryBundle(storyId, preferredChapterId = null, options = {}) {
-    const navigationIntent = options.navigationIntent ?? beginNavigationIntent();
-    const loadId = navigationIntent;
-    latestStoryLoadRef.current = loadId;
+  async function loadStoryBundle(storyId, preferredChapterId, isCurrent, requirePreferredChapter = false) {
     await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-
-    if (!navigationIntentIsCurrent(navigationIntent)) return null;
-
+    if (!isCurrent()) return null;
     const payload = await storyApi.getStory(storyId);
-    if (!navigationIntentIsCurrent(navigationIntent) || loadId !== latestStoryLoadRef.current) return null;
-    const nextStory = payload.story;
+    if (!isCurrent()) return null;
     const nextChapters = payload.chapters || [];
-    nextChapters.forEach((chapter) => chapterSaveCoordinator.rememberServerChapter(chapter));
-    restorePendingChapterDrafts(nextChapters);
-    const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
-    const nextLorebook = payload.lorebook || [];
-    const nextGeneration = payload.latest_generation || null;
-    const preferredChapter = visibleChapters.find((chapter) => chapter.id === preferredChapterId);
-    if (options.requirePreferredChapter && preferredChapterId && !preferredChapter) {
+    const visibleChapters = mergeServerChapters(nextChapters, { restoreDrafts: true });
+    const preferred = visibleChapters.find((chapter) => chapter.id === preferredChapterId);
+    if (requirePreferredChapter && preferredChapterId && !preferred) {
       throw new Error("Chapter not found.");
     }
-    const nextChapter =
-      preferredChapter ||
-      visibleChapters[0] ||
-      null;
-
     return {
-      story: nextStory,
+      story: payload.story,
       chapters: visibleChapters,
-      chapter: nextChapter,
-      lorebook: nextLorebook,
-      generation: nextGeneration,
-      loadId,
-      navigationIntent,
+      chapter: preferred || visibleChapters[0] || null,
+      lorebook: payload.lorebook || [],
+      generation: payload.latest_generation || null,
     };
-  }
-
-  function commitStoryBundle(result, workspaceView = "chapter") {
-    setCommittedWriteSelection({
-      storyId: result.story.id,
-      chapterId: result.chapter?.id || null,
-      workspaceView,
-      chapters: result.chapters,
-      lorebook: result.lorebook,
-      generation: result.generation,
-      story: result.story,
-      chapter: result.chapter,
-    });
-  }
-
-  async function loadBrainstormBundle(storyId, storyLoadId = null) {
-    const payload = await storyApi.getBrainstorm(storyId);
-    if (storyLoadId !== null) {
-      if (storyLoadId !== latestStoryLoadRef.current || !navigationIntentIsCurrent(storyLoadId)) return null;
-    } else if (activeStoryIdRef.current !== storyId) {
-      return null;
-    }
-    brainstormLoadedStoryIdRef.current = storyId;
-    setBrainstormNodes(payload.nodes || []);
-    setBrainstormEdges(payload.edges || []);
-    setBrainstormViewport(payload.viewport || { x: 0, y: 0, zoom: 1 });
-    setLatestBrainstormGeneration(payload.latest_generation || null);
-    return payload;
   }
 
   async function loadStoryRoute(route, { replace = false, fromRoute = false } = {}) {
@@ -803,39 +566,26 @@ function App() {
       writeRoute(routeRef.current, { replace: true });
       return;
     }
-    const navigationIntent = beginNavigationIntent();
-    const expectedLoadId = navigationIntent;
+    const isCurrent = beginNavigation();
     try {
-      const result = await loadStoryBundle(route.storyId, route.chapterId, {
-        requirePreferredChapter: Boolean(route.chapterId),
-        navigationIntent,
-      });
+      const result = await loadStoryBundle(route.storyId, route.chapterId, isCurrent, true);
       if (!result) return;
       const workspaceView = ["lorebook", "brainstorm"].includes(route.workspaceView)
         ? route.workspaceView
         : "chapter";
       if (workspaceView === "brainstorm") {
-        await loadBrainstormBundle(result.story.id, result.loadId);
+        await brainstorm.load(result.story.id, isCurrent);
       }
-      if (!navigationIntentIsCurrent(navigationIntent) || result.loadId !== latestStoryLoadRef.current) return;
+      if (!isCurrent()) return;
       const routeChapterId = route.chapterId ? result.chapter?.id || null : null;
       const nextRoute = storyRoute(result.story.id, routeChapterId, workspaceView);
-      await closeTempForRouteChange(nextRoute, navigationIntent);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
-      setCommittedWriteSelection({
-        storyId: result.story.id,
-        chapterId: result.chapter?.id || null,
-        workspaceView,
-        chapters: result.chapters,
-        lorebook: result.lorebook,
-        generation: result.generation,
-        story: result.story,
-        chapter: result.chapter,
-      });
+      await closeTempForRouteChange(nextRoute);
+      if (!isCurrent()) return;
+      commitStoryBundle(result, workspaceView);
       writeRoute(nextRoute, { replace: replace || fromRoute });
       setChatMode("write");
     } catch (error) {
-      if (!navigationIntentIsCurrent(navigationIntent) || expectedLoadId !== latestStoryLoadRef.current) return;
+      if (!isCurrent()) return;
       if (fromRoute) {
         skipNextStoryAutoloadRef.current = true;
         await resetChat({ replace: true, mode: "write" });
@@ -845,147 +595,30 @@ function App() {
     }
   }
 
-  const loadModels = useCallback(async () => {
-    try {
-      const loaded = await fetchModels(usesActiveProvider ? undefined : currentProviderId);
-      if (!loaded) return;
-
-      setSettings((current) => {
-        const currentModel = loaded.find((model) => model.id === current.model);
-        if (
-          currentModel &&
-          (activeChatId ||
-            activeStoryId ||
-            ((!hideFreeModels || !isFreeModel(currentModel)) &&
-              (!hideBatchModels || !isBatchModel(currentModel))))
-        ) {
-          return requiresThinking(loaded, current.model)
-            ? { ...current, thinking_enabled: true }
-            : current;
-        }
-        const selectableModels = loaded.filter(
-          (model) =>
-            (!hideFreeModels || !isFreeModel(model)) &&
-            (!hideBatchModels || !isBatchModel(model)),
-        );
-        const savedDefaultModel = defaultModelRef.current;
-        const fallbackModel = selectableModels.some((model) => model.id === savedDefaultModel)
-          ? savedDefaultModel
-          : selectableModels[0]?.id || loaded[0]?.id || DEFAULT_MODEL;
-        return {
-          ...current,
-          model: fallbackModel,
-          thinking_enabled: requiresThinking(loaded, fallbackModel)
-            ? true
-            : current.thinking_enabled,
-        };
-      });
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }, [activeChatId, activeStoryId, currentProviderId, defaultModel, hideBatchModels, hideFreeModels, usesActiveProvider]);
-
-  const loadAppSettings = useCallback(async () => {
-    try {
-      const payload = await api("/api/settings");
-      const nextDefaultModel = payload.default_model || DEFAULT_MODEL;
-      const nextHideFreeModels =
-        typeof payload.hide_free_models === "boolean"
-          ? payload.hide_free_models
-          : Boolean(readLocalAppSettings().hide_free_models);
-      const nextHideBatchModels =
-        typeof payload.hide_batch_models === "boolean"
-          ? payload.hide_batch_models
-          : Boolean(readLocalAppSettings().hide_batch_models);
-      const nextDisablePromptCaching =
-        typeof payload.disable_prompt_caching === "boolean"
-          ? payload.disable_prompt_caching
-          : Boolean(readLocalAppSettings().disable_prompt_caching);
-      const nextHourPromptCache =
-        typeof payload.hour_prompt_cache === "boolean"
-          ? payload.hour_prompt_cache
-          : readLocalAppSettings().hour_prompt_cache !== false;
-      const nextUpdateChecks =
-        typeof payload.update_checks === "boolean"
-          ? payload.update_checks
-          : readLocalAppSettings().update_checks !== false;
-      const nextGenerateChatName =
-        typeof payload.generate_chat_name === "boolean"
-          ? payload.generate_chat_name
-          : Boolean(readLocalAppSettings().generate_chat_name);
-      const nextNitroMode =
-        typeof payload.nitro_mode === "boolean"
-          ? payload.nitro_mode
-          : Boolean(readLocalAppSettings().nitro_mode);
-      const nextSmoothStreaming =
-        typeof payload.smooth_streaming === "boolean"
-          ? payload.smooth_streaming
-          : Boolean(readLocalAppSettings().smooth_streaming);
-      const nextCheapestMode =
-        typeof payload.cheapest_mode === "boolean"
-          ? payload.cheapest_mode
-          : Boolean(readLocalAppSettings().cheapest_mode);
-      const nextPrivacyMode =
-        typeof payload.privacy_mode === "boolean"
-          ? payload.privacy_mode
-          : Boolean(readLocalAppSettings().privacy_mode);
-      const nextZdrMode =
-        typeof payload.zdr_mode === "boolean"
-          ? payload.zdr_mode
-          : Boolean(readLocalAppSettings().zdr_mode);
-      setDefaultModel(nextDefaultModel);
-      defaultModelRef.current = nextDefaultModel;
-      setGenerateChatName(nextGenerateChatName);
-      setHideFreeModels(nextHideFreeModels);
-      setHideBatchModels(nextHideBatchModels);
-      setDisablePromptCaching(nextDisablePromptCaching);
-      setHourPromptCache(nextHourPromptCache);
-      setUpdateChecks(nextUpdateChecks);
-      if (nextUpdateChecks) checkForUpdate();
-      else clearUpdateCheck();
-      setNitroMode(nextNitroMode);
-      setSmoothStreaming(nextSmoothStreaming);
-      setCheapestMode(nextCheapestMode);
-      setPrivacyMode(nextPrivacyMode);
-      setZdrMode(nextZdrMode);
-      setChatSystemPrompt(typeof payload.chat_system_prompt === "string" ? payload.chat_system_prompt : "");
-      writeLocalAppSettings({
-        generate_chat_name: nextGenerateChatName,
-        hide_free_models: nextHideFreeModels,
-        hide_batch_models: nextHideBatchModels,
-        disable_prompt_caching: nextDisablePromptCaching,
-        hour_prompt_cache: nextHourPromptCache,
-        update_checks: nextUpdateChecks,
-        nitro_mode: nextNitroMode,
-        smooth_streaming: nextSmoothStreaming,
-        cheapest_mode: nextCheapestMode,
-        privacy_mode: nextPrivacyMode,
-        zdr_mode: nextZdrMode,
-      });
-      const applyDefaultModel = !appSettingsLoadedRef.current && parseRoute().page === "home";
-      appSettingsLoadedRef.current = true;
-      setSettings((current) => (
-        applyDefaultModel
-          ? { ...current, model: nextDefaultModel, nitro_mode: nextNitroMode }
-          : { ...current, nitro_mode: nextNitroMode }
-      ));
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }, [activeChatId, activeStoryId]);
+  useEffect(() => {
+    if (!models.length) return;
+    const visible = (model) => (
+      (!hideFreeModels || !isFreeModel(model)) && (!hideBatchModels || !isBatchModel(model))
+    );
+    setSettings((current) => {
+      const selected = models.find((model) => model.id === current.model);
+      let model = current.model;
+      if (!selected || (!activeChatId && !activeStoryId && !visible(selected))) {
+        const preferred = models.find((item) => item.id === defaultModel && visible(item));
+        model = preferred?.id || models.find(visible)?.id || models[0].id || DEFAULT_MODEL;
+      }
+      const thinking = effectiveThinkingEnabled(models, model, current.thinking_enabled);
+      if (model === current.model && thinking === current.thinking_enabled) return current;
+      return { ...current, model, thinking_enabled: thinking };
+    });
+  }, [models, defaultModel, activeChatId, activeStoryId, hideBatchModels, hideFreeModels]);
 
   useEffect(() => {
     loadKeyStatus();
-    loadAppSettings();
-    loadModels();
     loadChats();
     loadFolders();
     loadStories();
-  }, [loadAppSettings, loadChats, loadFolders, loadKeyStatus, loadModels, loadStories]);
-
-  useEffect(() => {
-    scrollToBottom(true);
-  }, [activeChatId, activeStoryId, activeChapterId, scrollToBottom]);
+  }, [loadChats, loadFolders, loadKeyStatus, loadStories]);
 
   useEffect(() => {
     if (!isWritingMode || !isEmptyWriting) return;
@@ -1000,25 +633,15 @@ function App() {
       skipNextStoryAutoloadRef.current = false;
       return;
     }
-    const navigationIntent = beginNavigationIntent();
-    void loadStoryBundle(stories[0].id, null, { navigationIntent }).then((result) => {
-      if (!result) return;
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
-      setCommittedWriteSelection({
-        storyId: result.story.id,
-        chapterId: result.chapter?.id || null,
-        workspaceView: "chapter",
-        chapters: result.chapters,
-        lorebook: result.lorebook,
-        generation: result.generation,
-        story: result.story,
-        chapter: result.chapter,
-      });
+    const isCurrent = beginNavigation();
+    void loadStoryBundle(stories[0].id, null, isCurrent).then((result) => {
+      if (!result || !isCurrent()) return;
+      commitStoryBundle(result);
       writeRoute(storyRoute(result.story.id, null, "chapter"), {
         replace: true,
       });
     }).catch((error) => {
-      setStatus(error.message);
+      if (isCurrent()) setStatus(error.message);
     });
   }, [activeStoryId, isWritingMode, stories]);
 
@@ -1031,9 +654,9 @@ function App() {
     setChatProviderId(chat.provider || null);
     setMessages(nextMessages || []);
     setSettings({
-      model: chat.model,
-      temperature: chat.temperature,
-      max_tokens: chat.max_tokens,
+      model: chat.model ?? newSettings.model,
+      temperature: chat.temperature ?? newSettings.temperature,
+      max_tokens: chat.max_tokens ?? newSettings.max_tokens,
       system_prompt: chat.system_prompt || "",
       thinking_enabled: effectiveThinkingEnabled(
         models, chat.model, Boolean(chat.thinking_enabled),
@@ -1076,22 +699,20 @@ function App() {
       writeRoute(routeRef.current, { replace: true });
       return;
     }
-    const navigationIntent = beginNavigationIntent();
-    const loadId = latestChatLoadRef.current + 1;
-    latestChatLoadRef.current = loadId;
+    const isCurrent = beginNavigation();
     try {
       await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       const payload = await api(`/api/chats/${chatId}`);
-      if (loadId !== latestChatLoadRef.current || !navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       const nextRoute = chatRoute(payload.chat);
-      await closeTempForRouteChange(nextRoute, navigationIntent);
-      if (loadId !== latestChatLoadRef.current || !navigationIntentIsCurrent(navigationIntent)) return;
+      await closeTempForRouteChange(nextRoute);
+      if (!isCurrent()) return;
       writeRoute(nextRoute, { replace: replace || fromRoute });
       setChatMode("chat");
       applyChat(payload.chat, payload.messages || []);
     } catch (error) {
-      if (loadId !== latestChatLoadRef.current || !navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       if (fromRoute) {
         await resetChat({ replace: true });
       } else {
@@ -1099,6 +720,15 @@ function App() {
       }
     }
   }
+
+  useEffect(() => {
+    if (!supportsThinking(models, settings.model)) return;
+    const effort = resolveReasoningEffort(models, settings.model, settings.reasoning_effort);
+    if (effort === settings.reasoning_effort) return;
+    const next = { ...settings, reasoning_effort: effort };
+    setSettings(next);
+    persistSettings(next);
+  }, [models, settings.model, settings.reasoning_effort]);
 
   async function persistSettings(nextSettings = settings) {
     if (isWritingMode) {
@@ -1124,22 +754,6 @@ function App() {
     }
   }
 
-  async function saveChatSystemPrompt(systemPrompt) {
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ chat_system_prompt: systemPrompt }),
-      });
-      if (payload.chat_system_prompt !== systemPrompt) {
-        throw new Error("Chat system prompt did not save. Restart the backend and try again.");
-      }
-      setChatSystemPrompt(payload.chat_system_prompt);
-    } catch (error) {
-      setStatus(error.message);
-      throw error;
-    }
-  }
-
   async function saveStorySystemPrompt(systemPrompt) {
     if (!activeStoryId) {
       throw new Error("No active story.");
@@ -1158,20 +772,20 @@ function App() {
 
   async function resetChat({ replace = false, mode = chatMode } = {}) {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     const nextMode = mode === "write" ? "write" : "chat";
     const nextRoute = { page: "home", mode: nextMode };
     try {
       await flushChapterSave(activeStoryIdRef.current, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
     } catch (error) {
       //a conflict now settles itself in the coordinator, the chapter is already back in sync so only a real failure earns a label
       if (error.code !== "chapter_revision_conflict") setChapterSaveState("Save failed");
       setStatus(error.message);
       return;
     }
-    await closeTempForRouteChange(nextRoute, navigationIntent);
-    if (!navigationIntentIsCurrent(navigationIntent)) return;
+    await closeTempForRouteChange(nextRoute);
+    if (!isCurrent()) return;
     writeRoute(nextRoute, { replace });
     setChatMode(nextMode);
     setActiveChatId(null);
@@ -1179,26 +793,9 @@ function App() {
     setTempChatId(null);
     setMessages([]);
     chatRevisionRef.current = null;
-    setActiveStoryId(null);
-    setActiveChapterId(null);
-    activeStoryIdRef.current = null;
-    activeChapterIdRef.current = null;
-    storyWorkspaceViewRef.current = "chapter";
-    chaptersRef.current = [];
-    setChapters([]);
-    setLorebookEntries([]);
-    setBrainstormNodes([]);
-    setBrainstormEdges([]);
-    setBrainstormViewport({ x: 0, y: 0, zoom: 1 });
-    setLatestBrainstormGeneration(null);
-    setLatestStoryGeneration(null);
-    setChapterContent("");
-    setWriteHistoryEntries([]);
-    chapterContentRef.current = "";
-    setChapterSaveState("");
+    clearStory();
     setStoryGenerationStatus("");
     setCanvasStreaming(false);
-    setStoryWorkspaceView("chapter");
     setSettings((current) => ({
       ...newSettings,
       model: current.model || defaultModel,
@@ -1248,262 +845,6 @@ function App() {
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
-
-  async function updateDefaultModel(modelId) {
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ default_model: modelId }),
-      });
-      const nextDefaultModel = payload.default_model || modelId;
-      setDefaultModel(nextDefaultModel);
-      defaultModelRef.current = nextDefaultModel;
-      if (!activeChatId && !activeStoryId) {
-        setSettings((current) => ({ ...current, model: nextDefaultModel }));
-      }
-      showToast("Default model updated");
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }
-
-  async function updateHideBatchModels(value) {
-    setHideBatchModels(value);
-    writeLocalAppSettings({ hide_batch_models: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ hide_batch_models: value }),
-      });
-      const nextValue =
-        typeof payload.hide_batch_models === "boolean"
-          ? payload.hide_batch_models
-          : value;
-      setHideBatchModels(nextValue);
-      writeLocalAppSettings({ hide_batch_models: nextValue });
-      showToast(value ? "Batch models hidden" : "Batch models shown");
-    } catch (error) {
-      setHideBatchModels(value);
-      writeLocalAppSettings({ hide_batch_models: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateDisablePromptCaching(value) {
-    setDisablePromptCaching(value);
-    writeLocalAppSettings({ disable_prompt_caching: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ disable_prompt_caching: value }),
-      });
-      const nextValue =
-        typeof payload.disable_prompt_caching === "boolean"
-          ? payload.disable_prompt_caching
-          : value;
-      setDisablePromptCaching(nextValue);
-      writeLocalAppSettings({ disable_prompt_caching: nextValue });
-      showToast(value ? "Prompt caching disabled" : "Prompt caching enabled");
-    } catch (error) {
-      setDisablePromptCaching(value);
-      writeLocalAppSettings({ disable_prompt_caching: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateHourPromptCache(value) {
-    setHourPromptCache(value);
-    writeLocalAppSettings({ hour_prompt_cache: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ hour_prompt_cache: value }),
-      });
-      const nextValue =
-        typeof payload.hour_prompt_cache === "boolean"
-          ? payload.hour_prompt_cache
-          : value;
-      setHourPromptCache(nextValue);
-      writeLocalAppSettings({ hour_prompt_cache: nextValue });
-      showToast(value ? "Cache kept for 1 hour" : "Cache kept for 5 minutes");
-    } catch (error) {
-      setHourPromptCache(value);
-      writeLocalAppSettings({ hour_prompt_cache: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateUpdateChecks(value) {
-    setUpdateChecks(value);
-    if (value) checkForUpdate();
-    else clearUpdateCheck();
-    writeLocalAppSettings({ update_checks: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ update_checks: value }),
-      });
-      const nextValue =
-        typeof payload.update_checks === "boolean"
-          ? payload.update_checks
-          : value;
-      setUpdateChecks(nextValue);
-      writeLocalAppSettings({ update_checks: nextValue });
-      showToast(value ? "Update checks enabled" : "Update checks disabled");
-    } catch (error) {
-      setUpdateChecks(value);
-      writeLocalAppSettings({ update_checks: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateHideFreeModels(value) {
-    setHideFreeModels(value);
-    writeLocalAppSettings({ hide_free_models: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ hide_free_models: value }),
-      });
-      const nextValue =
-        typeof payload.hide_free_models === "boolean"
-          ? payload.hide_free_models
-          : value;
-      setHideFreeModels(nextValue);
-      writeLocalAppSettings({ hide_free_models: nextValue });
-      showToast(value ? "Free models hidden" : "Free models shown");
-    } catch (error) {
-      setHideFreeModels(value);
-      writeLocalAppSettings({ hide_free_models: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateGenerateChatName(value) {
-    setGenerateChatName(value);
-    writeLocalAppSettings({ generate_chat_name: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ generate_chat_name: value }),
-      });
-      //an older backend drops unknown fields and still answers 200, so a missing key is a stale server
-      if (typeof payload.generate_chat_name !== "boolean") {
-        setStatus("Saved locally. Restart the server to use generated chat names.");
-        return;
-      }
-      setGenerateChatName(payload.generate_chat_name);
-      writeLocalAppSettings({ generate_chat_name: payload.generate_chat_name });
-      showToast(value ? "Chat names will be generated" : "Chat name generation off");
-    } catch (error) {
-      setGenerateChatName(value);
-      writeLocalAppSettings({ generate_chat_name: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateNitroMode(value) {
-    applyRoutingSettings(null, { nitro: value, cheapest: value ? false : cheapestMode });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ nitro_mode: value }),
-      });
-      applyRoutingSettings(payload, { nitro: value, cheapest: value ? false : cheapestMode });
-      showToast(value ? "Turbo enabled" : "Turbo disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  function applyRoutingSettings(payload, fallback) {
-    const nextNitro =
-      typeof payload?.nitro_mode === "boolean" ? payload.nitro_mode : fallback.nitro;
-    const nextCheapest =
-      typeof payload?.cheapest_mode === "boolean" ? payload.cheapest_mode : fallback.cheapest;
-    setNitroMode(nextNitro);
-    setCheapestMode(nextCheapest);
-    setSettings((current) => ({ ...current, nitro_mode: nextNitro }));
-    writeLocalAppSettings({ nitro_mode: nextNitro, cheapest_mode: nextCheapest });
-  }
-
-  async function updateCheapestMode(value) {
-    //turbo and cheapest are opposite sort orders, so one always wins over the other
-    applyRoutingSettings(null, { nitro: value ? false : nitroMode, cheapest: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ cheapest_mode: value }),
-      });
-      applyRoutingSettings(payload, { nitro: value ? false : nitroMode, cheapest: value });
-      showToast(value ? "Cheapest first enabled" : "Cheapest first disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updatePrivacyMode(value) {
-    setPrivacyMode(value);
-    writeLocalAppSettings({ privacy_mode: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ privacy_mode: value }),
-      });
-      const nextValue =
-        typeof payload.privacy_mode === "boolean" ? payload.privacy_mode : value;
-      setPrivacyMode(nextValue);
-      writeLocalAppSettings({ privacy_mode: nextValue });
-      showToast(value ? "Privacy mode enabled" : "Privacy mode disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateZdrMode(value) {
-    setZdrMode(value);
-    writeLocalAppSettings({ zdr_mode: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ zdr_mode: value }),
-      });
-      const nextValue = typeof payload.zdr_mode === "boolean" ? payload.zdr_mode : value;
-      setZdrMode(nextValue);
-      writeLocalAppSettings({ zdr_mode: nextValue });
-      showToast(value ? "Zero data retention enabled" : "Zero data retention disabled");
-    } catch (error) {
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  async function updateSmoothStreaming(value) {
-    setSmoothStreaming(value);
-    writeLocalAppSettings({ smooth_streaming: value });
-    try {
-      const payload = await api("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ smooth_streaming: value }),
-      });
-      const nextValue =
-        typeof payload.smooth_streaming === "boolean"
-          ? payload.smooth_streaming
-          : value;
-      setSmoothStreaming(nextValue);
-      writeLocalAppSettings({ smooth_streaming: nextValue });
-      showToast(value ? "Smooth text enabled" : "Smooth text disabled");
-    } catch (error) {
-      setSmoothStreaming(value);
-      writeLocalAppSettings({ smooth_streaming: value });
-      setStatus(`Saved locally. Restart the server to sync this setting. ${error.message}`);
-    }
-  }
-
-  function updatePromptNavigationRail(value) {
-    setShowPromptNavigationRail(value);
-    writeLocalAppSettings({ show_prompt_navigation_rail: value });
-    showToast(value ? "Nav bar shown" : "Nav bar hidden");
-  }
 
   async function createChat({ temporary = false } = {}) {
     const payload = await api("/api/chats", {
@@ -1792,182 +1133,6 @@ function App() {
     }
   }
 
-  async function readStream(response, assistantId, savedAssistantId = assistantId, setMessageList = setMessages) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = "";
-    const smoothBuffers = { content: "", reasoning: "" };
-    let smoothFrame = null;
-    let streamError = null;
-
-    function applyStreamText(nextContent, nextReasoning) {
-      if (!nextContent && !nextReasoning) return;
-      setMessageList((current) =>
-        current.map((message) => {
-          if (message.id !== assistantId) return message;
-          return {
-            ...message,
-            content: nextContent
-              ? `${message.content || ""}${nextContent}`
-              : message.content,
-            reasoning: nextReasoning
-              ? `${message.reasoning || ""}${nextReasoning}`
-              : message.reasoning,
-          };
-        }),
-      );
-      scrollToBottom();
-    }
-
-    function flushSmoothBuffers() {
-      smoothFrame = null;
-      const nextContent = smoothBuffers.content;
-      const nextReasoning = smoothBuffers.reasoning;
-      smoothBuffers.content = "";
-      smoothBuffers.reasoning = "";
-      applyStreamText(nextContent, nextReasoning);
-    }
-
-    function queueSmoothText(type, value) {
-      smoothBuffers[type] += value;
-      if (smoothFrame) return;
-      smoothFrame = window.requestAnimationFrame(flushSmoothBuffers);
-    }
-
-    function flushNow() {
-      if (smoothFrame) {
-        window.cancelAnimationFrame(smoothFrame);
-        smoothFrame = null;
-      }
-      flushSmoothBuffers();
-    }
-
-    function startReasoningTimer() {
-      if (!reasoningStartedAtRef.current[assistantId]) {
-        reasoningStartedAtRef.current[assistantId] = performance.now();
-      }
-    }
-
-    function finishReasoningTimer() {
-      const startedAt = reasoningStartedAtRef.current[assistantId];
-      if (!startedAt) return;
-      const durationMs = performance.now() - startedAt;
-      delete reasoningStartedAtRef.current[assistantId];
-      setReasoningDurations((current) => ({
-        ...current,
-        [assistantId]: durationMs,
-        [savedAssistantId]: durationMs,
-      }));
-    }
-
-    function clearReasoningStreaming() {
-      finishReasoningTimer();
-      setReasoningStreamingMessageId((current) =>
-        current === assistantId ? null : current,
-      );
-    }
-
-    function clearSearching() {
-      setSearchingMessageId((current) => (current === assistantId ? null : current));
-    }
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        followRef.current = followRef.current && isNearBottom();
-        buffered += decoder.decode(value, { stream: true });
-        const lines = buffered.split("\n");
-        buffered = lines.pop() || "";
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let event;
-          try {
-            event = JSON.parse(line);
-          } catch {
-            event = { type: "content", value: line };
-          }
-          if (event.type === "usage") {
-            clearReasoningStreaming();
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId ? { ...message, ...(event.value || {}) } : message,
-              ),
-            );
-            continue;
-          }
-          if (event.type === "sources") {
-            const foundSources = event.value || [];
-            setMessageList((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? { ...message, sources: foundSources }
-                  : message,
-              ),
-            );
-            continue;
-          }
-          if (event.type === "reasoning") {
-            clearSearching();
-            startReasoningTimer();
-            setReasoningStreamingMessageId(assistantId);
-            queueSmoothText("reasoning", String(event.value || ""));
-            continue;
-          }
-          if (event.type === "error") {
-            streamError = liveErrorNotice(event.value);
-            continue;
-          }
-          clearSearching();
-          clearReasoningStreaming();
-          queueSmoothText("content", String(event.value || ""));
-        }
-      }
-      if (buffered.trim()) {
-        clearReasoningStreaming();
-        queueSmoothText("content", buffered);
-      }
-    } finally {
-      flushNow();
-      clearSearching();
-      clearReasoningStreaming();
-      if (streamError) {
-        showChatError(assistantId, streamError, setMessageList);
-      }
-    }
-
-    return streamError;
-  }
-
-  function showChatError(assistantId, errorNotice, setMessageList = setMessages) {
-    setMessageList((current) =>
-      current.map((message) =>
-        message.id === assistantId ? { ...message, errorNotice } : message,
-      ),
-    );
-  }
-
-  function requestErrorNotice(error) {
-    if (error.code === "chat_revision_conflict") {
-      return liveErrorNotice(error.payload?.detail);
-    }
-    if (error instanceof TypeError) {
-      return {
-        kind: "unknown",
-        title: "Couldn't reach RouterChat",
-        message: "The RouterChat backend isn't responding. Make sure it's running, then try again.",
-      };
-    }
-    if (isAuthRequired(error.code)) {
-      return { kind: "unknown", title: "This device isn't authorized", message: error.message };
-    }
-    if (error.status === 401) {
-      return { kind: "badKey", title: "API key missing", message: error.message };
-    }
-    return liveErrorNotice(error.message);
-  }
-
   async function sendMessage(text = prompt.trim(), regenerateMessageId = null) {
     const sentAttachmentIds = regenerateMessageId ? [] : promptAttachments.attachmentIds();
     const sentAttachments = regenerateMessageId ? [] : promptAttachments.attachments;
@@ -1979,7 +1144,7 @@ function App() {
     let conversationId = null;
     let currentTempMode = false;
     //the name comes from the opening prompt, so a regenerate of that same turn is not a new chat
-    const shouldName = generateChatName && !regenerateMessageId && messages.length === 0;
+    const shouldName = preferences.generate_chat_name && !regenerateMessageId && messages.length === 0;
 
     try {
       const tempMode = temporaryChat && (!activeChatId || activeChatId === tempChatId);
@@ -2009,14 +1174,7 @@ function App() {
         created_at: new Date().toISOString(),
       };
 
-      startFollowing();
-      setStreamingMessageId(assistantId);
-      setSearchingMessageId(settings.web_search_enabled ? assistantId : null);
-      setReasoningDurations((current) => {
-        const next = { ...current };
-        delete next[assistantId];
-        return next;
-      });
+      startChatStream(assistantId, settings.web_search_enabled);
       setMessages((current) =>
         shouldAddUser
           ? [...current, userMessage, assistantMessage]
@@ -2039,21 +1197,12 @@ function App() {
         }),
       });
 
-      if (!response.ok || !response.body) {
-        throw await responseError(response);
-      }
-
-      const savedAssistantId = response.headers.get("X-Assistant-Message-Id") || assistantId;
-      const streamError = await readStream(response, assistantId, savedAssistantId, setMessages);
+      const streamError = await readChatStream(response, assistantId);
       if (streamError && (regenerateMessageId || streamError.kind === "chatConflict")) {
         return;
       }
-      if (tempMode) {
-        await loadChat(conversationId, { replace: true });
-      } else {
-        await loadChats();
-        await loadChat(conversationId, { replace: true });
-      }
+      if (!tempMode) await loadChats();
+      await loadChat(conversationId, { replace: true });
       if (shouldName && !streamError) {
         await nameChat(conversationId, tempMode);
       }
@@ -2062,12 +1211,8 @@ function App() {
         setStatus("Response stopped");
         if (conversationId) {
           await new Promise((resolve) => setTimeout(resolve, 100));
-          if (!currentTempMode) {
-            await loadChats();
-            await loadChat(conversationId, { replace: true });
-          } else {
-            await loadChat(conversationId, { replace: true });
-          }
+          if (!currentTempMode) await loadChats();
+          await loadChat(conversationId, { replace: true });
         }
       } else if (currentAssistantId) {
         showChatError(currentAssistantId, requestErrorNotice(error));
@@ -2076,12 +1221,7 @@ function App() {
       }
     } finally {
       setIsStreaming(false);
-      setStreamingMessageId(null);
-      setReasoningStreamingMessageId(null);
-      setSearchingMessageId(null);
-      if (currentAssistantId) {
-        delete reasoningStartedAtRef.current[currentAssistantId];
-      }
+      finishChatStream();
       abortRef.current = null;
       //a stopped or failed run never reaches the naming call, so the lock has to lift here too
       setNamingChatId(null);
@@ -2211,21 +1351,21 @@ function App() {
 
   async function finishWriteTour() {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     const storyId = temporaryTourStoryIdRef.current;
     writeTour.finish();
 
     try {
       if (storyId) {
         await chapterSaveCoordinator.flush(storyId);
-        if (!navigationIntentIsCurrent(navigationIntent)) return;
+        if (!isCurrent()) return;
         await storyApi.closeStory(storyId);
-        if (!navigationIntentIsCurrent(navigationIntent)) return;
+        if (!isCurrent()) return;
       }
     } catch (error) {
       setStatus(error.message);
     } finally {
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      if (!isCurrent()) return;
       temporaryTourStoryIdRef.current = null;
       await loadStories();
       await resetChat({ replace: true, mode: "write" });
@@ -2270,13 +1410,12 @@ function App() {
         tags: ["protagonist"],
       });
 
-      const navigationIntent = beginNavigationIntent();
-      const result = await loadStoryBundle(story.id, chapter.id, { navigationIntent });
-      if (!result || !navigationIntentIsCurrent(navigationIntent)) return;
+      const isCurrent = beginNavigation();
+      const result = await loadStoryBundle(story.id, chapter.id, isCurrent);
+      if (!result || !isCurrent()) return;
       commitStoryBundle(result);
       setRailCollapsed(false);
       setRailOpen(true);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(story.id, chapter.id, "chapter"));
       setStatus("");
       writeTour.start();
@@ -2316,11 +1455,10 @@ function App() {
       );
       const { story, chapter } = scaffold;
       await loadStories();
-      const navigationIntent = beginNavigationIntent();
-      const result = await loadStoryBundle(story.id, chapter.id, { navigationIntent });
-      if (!result || !navigationIntentIsCurrent(navigationIntent)) return;
+      const isCurrent = beginNavigation();
+      const result = await loadStoryBundle(story.id, chapter.id, isCurrent);
+      if (!result || !isCurrent()) return;
       commitStoryBundle(result);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(story.id, chapter.id, "chapter"));
       showToast("Story created");
       showToast("Remember to update your Lorebook!");
@@ -2331,17 +1469,14 @@ function App() {
 
   async function selectStory(storyId, chapterId = null) {
     if (rejectWriteNavigationDuringGeneration()) return;
-    const navigationIntent = beginNavigationIntent();
-    const expectedLoadId = navigationIntent;
+    const isCurrent = beginNavigation();
     try {
-      const result = await loadStoryBundle(storyId, chapterId, { navigationIntent });
-      if (!result) return;
-      if (!navigationIntentIsCurrent(navigationIntent)) return;
+      const result = await loadStoryBundle(storyId, chapterId, isCurrent);
+      if (!result || !isCurrent()) return;
       commitStoryBundle(result);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(result.story.id, chapterId ? result.chapter?.id || null : null, "chapter"));
     } catch (error) {
-      if (!navigationIntentIsCurrent(navigationIntent) || expectedLoadId !== latestStoryLoadRef.current) return;
+      if (!isCurrent()) return;
       setStatus(error.message);
     }
   }
@@ -2350,29 +1485,18 @@ function App() {
     if (rejectWriteNavigationDuringGeneration()) return;
     const storyId = activeStoryIdRef.current;
     if (!storyId) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
 
     try {
       await flushChapterSave(storyId, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
       const nextChapters = await storyApi.listChapters(storyId);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
-      nextChapters.forEach((chapter) => chapterSaveCoordinator.rememberServerChapter(chapter));
-      const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
+      const visibleChapters = mergeServerChapters(nextChapters);
       const chapter = visibleChapters.find((item) => item.id === chapterId);
       if (!chapter) return;
-      const nextChapter = chapterWithCoordinatorState(chapter);
-      chaptersRef.current = visibleChapters;
-      activeChapterIdRef.current = nextChapter.id;
-      storyWorkspaceViewRef.current = "chapter";
-      setChapters(visibleChapters);
-      setActiveChapterId(nextChapter.id);
-      setChapterContent(nextChapter.content || "");
-      setWriteHistoryEntries(nextChapter.history || []);
-      chapterContentRef.current = nextChapter.content || "";
-      setChapterSaveState("");
-      setStoryWorkspaceView("chapter");
-      writeRoute(storyRoute(storyId, nextChapter.id, "chapter"));
+      commitChapterSelection(visibleChapters, chapter);
+      writeRoute(storyRoute(storyId, chapter.id, "chapter"));
     } catch (error) {
       //a conflict now settles itself in the coordinator, the chapter is already back in sync so only a real failure earns a label
       if (error.code !== "chapter_revision_conflict") setChapterSaveState("Save failed");
@@ -2384,27 +1508,18 @@ function App() {
     if (rejectWriteNavigationDuringGeneration()) return;
     const storyId = activeStoryIdRef.current;
     if (!storyId) return;
-    const navigationIntent = beginNavigationIntent();
+    const isCurrent = beginNavigation();
     try {
       await flushChapterSave(storyId, activeChapterIdRef.current);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
       const chapter = await storyApi.createChapter(storyId, {
         title: `Chapter ${chaptersRef.current.length + 1}`,
       });
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
       const nextChapters = await storyApi.listChapters(storyId);
-      if (!navigationIntentIsCurrent(navigationIntent) || activeStoryIdRef.current !== storyId) return;
-      nextChapters.forEach((item) => chapterSaveCoordinator.rememberServerChapter(item));
-      const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
-      chaptersRef.current = visibleChapters;
-      activeChapterIdRef.current = chapter.id;
-      storyWorkspaceViewRef.current = "chapter";
-      setChapters(visibleChapters);
-      setActiveChapterId(chapter.id);
-      setChapterContent(chapter.content || "");
-      setWriteHistoryEntries(chapter.history || []);
-      chapterContentRef.current = chapter.content || "";
-      setStoryWorkspaceView("chapter");
+      if (!isCurrent() || activeStoryIdRef.current !== storyId) return;
+      const visibleChapters = mergeServerChapters(nextChapters);
+      commitChapterSelection(visibleChapters, chapter);
       writeRoute(storyRoute(storyId, chapter.id, "chapter"));
       showToast("Chapter created");
     } catch (error) {
@@ -2451,16 +1566,15 @@ function App() {
       const imported = await storyApi.importStory(archive);
       await loadStories();
 
-      const navigationIntent = beginNavigationIntent();
+      const isCurrent = beginNavigation();
       const result = await loadStoryBundle(
         imported.story_id,
         imported.first_chapter_id,
-        { navigationIntent },
+        isCurrent,
       );
-      if (!result || !navigationIntentIsCurrent(navigationIntent)) return;
+      if (!result || !isCurrent()) return;
 
       commitStoryBundle(result);
-      setStoryWorkspaceView("chapter");
       writeRoute(storyRoute(result.story.id, result.chapter?.id || null, "chapter"));
       showToast(`Imported ${shortTitle(result.story.title) || "story"}`);
       return true;
@@ -2475,13 +1589,13 @@ function App() {
       await storyApi.updateStory(story.id, { title });
       await loadStories();
       if (story.id === activeStoryIdRef.current) {
-        const navigationIntent = beginNavigationIntent();
+        const isCurrent = beginNavigation();
         const result = await loadStoryBundle(
           story.id,
           activeChapterIdRef.current,
-          { navigationIntent },
+          isCurrent,
         );
-        if (result && navigationIntentIsCurrent(navigationIntent)) {
+        if (result && isCurrent()) {
           commitStoryBundle(result);
         }
       }
@@ -2492,25 +1606,9 @@ function App() {
   }
 
   async function renameChapterItem(chapter, title) {
-    const storyId = activeStoryIdRef.current;
-    if (!storyId) return;
-
+    if (!activeStoryId) return;
     try {
-      await flushChapterSave(storyId, chapter.id);
-      const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
-        storyId,
-        chapter.id,
-      ) || chapter;
-      const updated = await storyApi.updateChapter(storyId, chapter.id, {
-        title,
-        revision: confirmedChapter.revision,
-      });
-      chapterSaveCoordinator.rememberServerChapter(updated);
-      setChapters((current) =>
-        current.map((item) => (
-          item.id === updated.id ? chapterWithCoordinatorState(updated) : item
-        )),
-      );
+      await updateChapterMetadata(chapter, { title });
     } catch (error) {
       setStatus(error.message);
       throw error;
@@ -2519,21 +1617,8 @@ function App() {
 
   async function toggleChapterContext(chapter) {
     if (!activeStoryId) return;
-
     try {
-      await flushChapterSave(activeStoryId, chapter.id);
-      const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
-        activeStoryId,
-        chapter.id,
-      ) || chapter;
-      const updated = await storyApi.updateChapter(activeStoryId, chapter.id, {
-        disabled: !chapter.disabled,
-        revision: confirmedChapter.revision,
-      });
-      chapterSaveCoordinator.rememberServerChapter(updated);
-      setChapters((current) =>
-        current.map((item) => (item.id === updated.id ? chapterWithCoordinatorState(updated) : item)),
-      );
+      const updated = await updateChapterMetadata(chapter, { disabled: !chapter.disabled });
       showToast(updated.disabled ? "Chapter hidden" : "Chapter shown");
     } catch (error) {
       setStatus(error.message);
@@ -2560,28 +1645,15 @@ function App() {
 
           const nextStory = nextStories[0];
           if (nextStory) {
-            const navigationIntent = beginNavigationIntent();
-            const result = await loadStoryBundle(nextStory.id, null, { navigationIntent });
-            if (!result) return;
-            if (!navigationIntentIsCurrent(navigationIntent)) return;
+            const isCurrent = beginNavigation();
+            const result = await loadStoryBundle(nextStory.id, null, isCurrent);
+            if (!result || !isCurrent()) return;
             commitStoryBundle(result);
-            setStoryWorkspaceView("chapter");
             writeRoute(storyRoute(result.story.id, null, "chapter"), {
               replace: true,
             });
           } else {
-            setActiveStoryId(null);
-            setActiveChapterId(null);
-            setChapters([]);
-            setLorebookEntries([]);
-            setBrainstormNodes([]);
-            setBrainstormEdges([]);
-            setBrainstormViewport({ x: 0, y: 0, zoom: 1 });
-            setLatestBrainstormGeneration(null);
-            setLatestStoryGeneration(null);
-            setChapterContent("");
-            setWriteHistoryEntries([]);
-            setStoryWorkspaceView("chapter");
+            clearStory();
             writeRoute({ page: "home", mode: "write" }, { replace: true });
           }
           setStatus("Story deleted");
@@ -2606,20 +1678,16 @@ function App() {
 
           await storyApi.deleteChapter(activeStoryId, chapter.id);
           const nextChapters = await storyApi.listChapters(activeStoryId);
-          nextChapters.forEach((item) => chapterSaveCoordinator.rememberServerChapter(item));
-          const visibleChapters = nextChapters.map(chapterWithCoordinatorState);
-          setChapters(visibleChapters);
-          if (chapter.id !== activeChapterId) {
+          if (activeStoryIdRef.current !== activeStoryId) return;
+          const visibleChapters = mergeServerChapters(nextChapters);
+          if (chapter.id !== activeChapterIdRef.current) {
+            setChapters(visibleChapters);
             setStatus("Chapter deleted");
             return;
           }
 
           const nextChapter = visibleChapters[0] || null;
-          setActiveChapterId(nextChapter?.id || null);
-          setChapterContent(nextChapter?.content || "");
-          setWriteHistoryEntries(nextChapter?.history || []);
-          chapterContentRef.current = nextChapter?.content || "";
-          setStoryWorkspaceView("chapter");
+          commitChapterSelection(visibleChapters, nextChapter);
           writeRoute(storyRoute(activeStoryId, nextChapter?.id || null, "chapter"), {
             replace: true,
           });
@@ -2769,7 +1837,7 @@ function App() {
     try {
       setLorebookUpdating(true);
       setStatus("");
-      const result = await storyApi.repairTimeline({
+      const result = await repairTimelineStream({
         storyId: activeStoryId,
         currentTimeline,
         onEvent,
@@ -2828,7 +1896,6 @@ function App() {
 
   function updateChapterCanvasContent(content) {
     setChapterContent(content);
-    chapterContentRef.current = content;
     if (!activeStoryId || !activeChapterId) return;
 
     const confirmedChapter = chapterSaveCoordinator.getConfirmedChapter(
@@ -2850,270 +1917,16 @@ function App() {
 
   async function openBrainstorm() {
     if (!activeStoryId || isStreaming) return;
+    const isCurrent = beginNavigation();
     try {
       await flushChapterSave(activeStoryId, activeChapterId);
-      const payload = await loadBrainstormBundle(activeStoryId);
-      if (!payload) return;
+      if (!isCurrent()) return;
+      const payload = await brainstorm.load(activeStoryId, isCurrent);
+      if (!payload || !isCurrent()) return;
       setStoryWorkspaceView("brainstorm");
       writeRoute(storyRoute(activeStoryId, activeChapterId, "brainstorm"));
     } catch (error) {
       setStatus(error.message);
-    }
-  }
-
-  async function updateBrainstormNode(nodeId, changes) {
-    if (!activeStoryId) return;
-    setBrainstormNodes((current) => current.map((node) => (
-      node.id === nodeId
-        ? {
-            ...node,
-            ...changes,
-            position_x: changes.position_x ?? node.position_x,
-            position_y: changes.position_y ?? node.position_y,
-          }
-        : node
-    )));
-    try {
-      const updated = await storyApi.updateBrainstormNode(activeStoryId, nodeId, changes);
-      setBrainstormNodes((current) => current.map((node) => (
-        node.id === updated.id
-          ? {
-              ...node,
-              ...updated,
-              // the row the server hands back knows nothing about the live stream, so dont let it
-              // clobber what we have been accumulating
-              generation_phase: node.generation_phase,
-              reasoning: updated.reasoning ?? node.reasoning,
-            }
-          : node
-      )));
-    } catch (error) {
-      setStatus(error.message);
-      await loadBrainstormBundle(activeStoryId);
-      throw error;
-    }
-  }
-
-  async function deleteBrainstormNode(nodeId, hasDescendants = false, skipConfirm = false) {
-    if (!activeStoryId || isStreaming) return;
-    const nodeType = brainstormNodes.find((node) => node.id === nodeId)?.node_type;
-    const performDelete = async () => {
-      try {
-        const payload = await storyApi.deleteBrainstormNode(
-          activeStoryId,
-          nodeId,
-          hasDescendants,
-        );
-        const deletedIds = new Set(payload.deleted_node_ids || []);
-        setBrainstormNodes((current) => current.filter((node) => !deletedIds.has(node.id)));
-        setBrainstormEdges((current) => current.filter((edge) => (
-          !deletedIds.has(edge.source_node_id) && !deletedIds.has(edge.target_node_id)
-        )));
-        if (!skipConfirm) {
-          showToast(hasDescendants ? "Branch deleted" : `${nodeType === "prompt" ? "Prompt" : "Idea"} deleted`);
-        }
-      } catch (error) {
-        setStatus(error.message);
-        throw error;
-      }
-    };
-
-    if (hasDescendants && !skipConfirm) {
-      setConfirmDialog({
-        title: "Delete brainstorm branch?",
-        body: "This removes the selected card and every prompt and idea descended from it. This cannot be undone.",
-        confirmLabel: "Delete branch",
-        onConfirm: performDelete,
-      });
-      return;
-    }
-    await performDelete();
-  }
-
-  async function tidyBrainstorm() {
-    if (!activeStoryId || isStreaming) return;
-    try {
-      const positions = await storyApi.tidyBrainstorm(activeStoryId);
-      const positionById = new Map(positions.map((item) => [item.id, item]));
-      setBrainstormNodes((current) => current.map((node) => {
-        const position = positionById.get(node.id);
-        return position
-          ? { ...node, position_x: position.position_x, position_y: position.position_y }
-          : node;
-      }));
-    } catch (error) {
-      setStatus(error.message);
-    }
-  }
-
-  function updateBrainstormViewport(viewport) {
-    if (!activeStoryId) return;
-    setBrainstormViewport(viewport);
-    window.clearTimeout(brainstormViewportTimeoutRef.current);
-    brainstormViewportTimeoutRef.current = window.setTimeout(() => {
-      storyApi.updateBrainstormViewport(activeStoryId, viewport).catch((error) => {
-        setStatus(error.message);
-      });
-    }, 350);
-  }
-
-  async function generateBrainstorm(text = brainstormPrompt.trim(), selectedIdeaIds = [], ideaCount = 3) {
-    if (isStreaming || !text || !activeStoryId) return false;
-    const brainstormThinkingEnabled = effectiveThinkingEnabled(
-      models,
-      settings.model,
-      settings.thinking_enabled,
-    );
-    brainstormStreamingRef.current = true;
-    setIsStreaming(true);
-    setStatus("");
-    setBrainstormErrorNotice(null);
-    setBrainstormPrompt("");
-    const abortController = new AbortController();
-    abortRef.current = abortController;
-    let streamError = null;
-    let hasGeneratedIdeas = false;
-
-    try {
-      await storyApi.generateBrainstorm({
-        storyId: activeStoryId,
-        prompt: text,
-        selectedIdeaIds,
-        ideaCount,
-        settings,
-        signal: abortController.signal,
-        onEvent: (event) => {
-          if (event.type === "prompt") {
-            const value = event.value || {};
-            if (value.node) {
-              brainstormPromptNodeIdRef.current = value.node.id;
-              setBrainstormNodes((current) => [
-                ...current.filter((node) => node.id !== value.node.id),
-                {
-                  ...value.node,
-                  generation_phase: value.node.generation_phase || "waiting",
-                  reasoning: value.node.reasoning || "",
-                },
-              ]);
-            }
-            if (Array.isArray(value.edges)) {
-              setBrainstormEdges((current) => [
-                ...current.filter((edge) => !value.edges.some((next) => next.id === edge.id)),
-                ...value.edges,
-              ]);
-            }
-            return;
-          }
-          if (event.type === "reasoning") {
-            const promptNodeId = brainstormPromptNodeIdRef.current;
-            const reasoningValue = String(event.value || "");
-            if (!promptNodeId || !reasoningValue) return;
-            setBrainstormNodes((current) => current.map((node) => (
-              node.id === promptNodeId
-                ? {
-                    ...node,
-                    generation_phase: node.generation_phase === "working"
-                      ? node.generation_phase
-                      : "thinking",
-                    reasoning: `${node.reasoning || ""}${reasoningValue}`,
-                  }
-                : node
-            )));
-            return;
-          }
-          if (event.type === "working") {
-            const promptNodeId = brainstormPromptNodeIdRef.current;
-            if (!promptNodeId) return;
-            setBrainstormNodes((current) => current.map((node) => (
-              node.id === promptNodeId
-                ? { ...node, generation_phase: "working" }
-                : node
-            )));
-            return;
-          }
-          if (event.type === "ideas") {
-            const value = event.value || {};
-            hasGeneratedIdeas = Array.isArray(value.nodes) && value.nodes.some(
-              (node) => node.node_type === "idea",
-            );
-            const promptNodeId = brainstormPromptNodeIdRef.current;
-            setBrainstormNodes((current) => [
-              ...current.map((node) => (
-                node.id === promptNodeId
-                  ? {
-                      ...node,
-                      status: "complete",
-                      generation_phase: "complete",
-                      duration_ms: value.duration_ms,
-                    }
-                  : node
-              )),
-              ...(value.nodes || []),
-            ]);
-            setBrainstormEdges((current) => [...current, ...(value.edges || [])]);
-            return;
-          }
-          if (event.type === "usage") {
-            setLatestBrainstormGeneration(event.value || null);
-            return;
-          }
-          if (event.type === "error") {
-            streamError = liveErrorNotice(event.value, "Brainstorming failed. Try again.");
-          }
-        },
-      });
-      if (abortController.signal.aborted) {
-        setStatus("Brainstorm stopped");
-        return false;
-      }
-      if (streamError) {
-        setBrainstormErrorNotice({ error: streamError, nodeId: brainstormPromptNodeIdRef.current });
-        return false;
-      }
-      if (!hasGeneratedIdeas) {
-        setBrainstormErrorNotice({
-          error: {
-            kind: "incomplete",
-            title: "Ideas didn't finish",
-            message: "Brainstorming ended before any ideas were received. Try again.",
-          },
-          nodeId: brainstormPromptNodeIdRef.current,
-        });
-        return false;
-      }
-
-      showToast("Ideas added");
-      return true;
-    } catch (error) {
-      if (error.name === "AbortError") {
-        setStatus("Brainstorm stopped");
-      } else {
-        setBrainstormErrorNotice({ error: requestErrorNotice(error), nodeId: brainstormPromptNodeIdRef.current });
-      }
-      return false;
-    } finally {
-      const endedPromptNodeId = brainstormPromptNodeIdRef.current;
-      const endedByStop = abortController.signal.aborted;
-      brainstormPromptNodeIdRef.current = null;
-      abortRef.current = null;
-      try {
-        await loadBrainstormBundle(activeStoryId);
-      } catch (error) {
-        setStatus(error.message);
-      }
-      if (endedPromptNodeId && !hasGeneratedIdeas) {
-        setBrainstormNodes((current) => current.map((node) => (
-          node.id === endedPromptNodeId && node.status === "generating"
-            ? {
-                ...node,
-                status: endedByStop ? "cancelled" : "failed",
-                generation_phase: "complete",
-              }
-            : node
-        )));
-      }
-      brainstormStreamingRef.current = false;
-      setIsStreaming(false);
     }
   }
 
@@ -3148,7 +1961,7 @@ function App() {
       status: "preparing",
       abortController,
       startedAt: Date.now(),
-      navigationIntent: currentNavigationIntent(),
+      navigationIntent: navigationRef.current,
     };
     writeGenerationRunRef.current = run;
     pendingRepairRef.current = null;
@@ -3192,19 +2005,13 @@ function App() {
           title: `Chapter ${chapters.length + 1}`,
         });
         const nextChapters = await storyApi.listChapters(run.storyId);
-        nextChapters.forEach((chapterItem) => chapterSaveCoordinator.rememberServerChapter(chapterItem));
         targetChapterId = chapter.id;
         run.chapterId = chapter.id;
         run.baseRevision = chapter.revision;
         run.generationMode = "new";
         targetChapterContent = "";
         targetChapterRevision = chapter.revision;
-        setChapters(nextChapters.map(chapterWithCoordinatorState));
-        setActiveChapterId(chapter.id);
-        setChapterContent("");
-        setWriteHistoryEntries(chapter.history || []);
-        chapterContentRef.current = "";
-        setStoryWorkspaceView("chapter");
+        commitChapterSelection(mergeServerChapters(nextChapters), chapter);
         writeRoute(storyRoute(run.storyId, chapter.id, "chapter"));
       }
 
@@ -3262,7 +2069,6 @@ function App() {
             if (run.generationMode === "new") {
               setCanvasStreaming(true);
               setChapterContent(generatedText);
-              chapterContentRef.current = generatedText;
             } else {
               const preview = parseStreamingEditPreview(generatedText);
               setWriteEditPreview((current) => nextEditPreview(current, preview));
@@ -3291,7 +2097,6 @@ function App() {
             )));
             if (generationRunTargetsOpenChapter(run)) {
               setChapterContent(nextContent);
-              chapterContentRef.current = nextContent;
             }
 
             //the applied edits are already committed above, so the offer below can only ever add to them
@@ -3348,7 +2153,7 @@ function App() {
             });
           }
           if (event.type === "usage") {
-            setLatestStoryGeneration(event.value || null);
+            setLatestStoryGeneration(withUsageTime(event.value));
           }
           if (event.type === "error") {
             streamFailed = true;
@@ -3581,42 +2386,32 @@ function App() {
         <TemporaryChatMarker visible={!isWritingMode && temporaryChat && activeChatId === tempChatId && messages.length > 0} />
 
         {isWritingMode && !showLandingComposer && storyWorkspaceView === "brainstorm" ? (
-          <StoryBrainstorm
-            story={writingStories.find((story) => story.id === activeStoryId)}
-            graphNodes={brainstormNodes}
-            graphEdges={brainstormEdges}
-            viewport={brainstormViewport}
-            prompt={brainstormPrompt}
-            setPrompt={setBrainstormPrompt}
-            isStreaming={isStreaming}
-            disabled={!currentProviderHasKey}
-            modelLabel={promptModelName(models, settings.model)}
-            thinkingEnabled={effectiveThinkingEnabled(
-              models, settings.model, settings.thinking_enabled,
-            )}
-            reasoningRequired={requiresThinking(models, settings.model)}
-            thinkingStateLabel={
-              effectiveThinkingEnabled(models, settings.model, settings.thinking_enabled)
-                ? reasoningEffortLabel(models, settings.model, settings.reasoning_effort)
-                : "Instant"
-            }
-            contextMeter={<ContextWindowMeter info={contextWindowInfo} />}
-            onBack={() => {
-              setStoryWorkspaceView("chapter");
-              writeRoute(storyRoute(activeStoryId, activeChapterId, "chapter"));
-            }}
-            onGenerate={generateBrainstorm}
-            onStop={stopStream}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onToggleThinking={toggleThinking}
-            onUpdateNode={updateBrainstormNode}
-            onDeleteNode={deleteBrainstormNode}
-            onUpdateViewport={updateBrainstormViewport}
-            onTidy={tidyBrainstorm}
-            onConfirm={setConfirmDialog}
-            errorNotice={brainstormErrorNotice}
-            onDismissError={() => setBrainstormErrorNotice(null)}
-          />
+          <Suspense fallback={<div role="status" className="m-auto text-sm text-muted">Loading brainstorm…</div>}>
+            <StoryBrainstorm
+              story={writingStories.find((story) => story.id === activeStoryId)}
+              {...brainstorm.viewProps}
+              isStreaming={isStreaming}
+              disabled={!currentProviderHasKey}
+              modelLabel={promptModelName(models, settings.model)}
+              thinkingEnabled={effectiveThinkingEnabled(
+                models, settings.model, settings.thinking_enabled,
+              )}
+              reasoningRequired={requiresThinking(models, settings.model)}
+              thinkingStateLabel={
+                effectiveThinkingEnabled(models, settings.model, settings.thinking_enabled)
+                  ? reasoningEffortLabel(models, settings.model, settings.reasoning_effort)
+                  : "Instant"
+              }
+              contextMeter={<ContextWindowMeter info={contextWindowInfo} />}
+              onBack={() => {
+                setStoryWorkspaceView("chapter");
+                writeRoute(storyRoute(activeStoryId, activeChapterId, "chapter"));
+              }}
+              onStop={stopStream}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onToggleThinking={toggleThinking}
+            />
+          </Suspense>
         ) : isWritingMode && !showLandingComposer ? (
           <StoryWorkspace
             stories={writingStories}
@@ -3662,16 +2457,9 @@ function App() {
             <MessageList
               messages={visibleMessages}
               activeChatId={visibleActiveChatId}
-              streamingMessageId={streamingMessageId}
+              {...streamState}
               smoothStreaming={smoothStreaming}
-              reasoningStreamingMessageId={reasoningStreamingMessageId}
-              searchingMessageId={searchingMessageId}
-              reasoningDurations={reasoningDurations}
               streamRef={streamRef}
-              onScroll={markUserScroll}
-              onWheel={markWheelIntent}
-              onTouchStart={markTouchStart}
-              onTouchMove={markTouchMove}
               onCopy={copyMessage}
               onRegenerate={regenerate}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -3684,7 +2472,7 @@ function App() {
             <PromptNavigationRail
               messages={visibleMessages}
               streamRef={streamRef}
-              visible={showPromptNavigationRail}
+              visible={preferences.show_prompt_navigation_rail}
               activeChatId={visibleActiveChatId}
             />
           </>
@@ -3790,59 +2578,41 @@ function App() {
         ))}
       </main>
 
-      <SettingsDrawer
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        keyStatus={keyStatus}
-        onSaveKey={saveKey}
-        onSwitchProvider={switchProvider}
-        provider={activeProvider}
-        providers={providers}
-        conversationProvider={currentProvider}
-        conversationKind={isWritingMode ? "story" : "chat"}
-        onMoveToProvider={isWritingMode && activeStoryId ? moveStoryToActiveProvider : null}
-        chats={chats}
-        activeChatId={activeChatId}
-        models={models}
-        chatModels={chatModels}
-        chatMode={chatMode}
-        settings={settings}
-        setSettings={setSettings}
-        defaultModel={defaultModel}
-        generateChatName={generateChatName}
-        hideFreeModels={hideFreeModels}
-        hideBatchModels={hideBatchModels}
-        disablePromptCaching={disablePromptCaching}
-        hourPromptCache={hourPromptCache}
-        nitroMode={nitroMode}
-        cheapestMode={cheapestMode}
-        privacyMode={privacyMode}
-        zdrMode={zdrMode}
-        smoothStreaming={smoothStreaming}
-        showPromptNavigationRail={showPromptNavigationRail}
-        modelLocked={activeModelLocked}
-        onPersist={persistSettings}
-        chatSystemPrompt={chatSystemPrompt}
-        onSaveChatSystemPrompt={saveChatSystemPrompt}
-        onModelSelected={(name) => showToast(`Model selected: ${name}`)}
-        onSetDefaultModel={updateDefaultModel}
-        onToggleGenerateChatName={updateGenerateChatName}
-        onToggleHideFreeModels={updateHideFreeModels}
-        onToggleHideBatchModels={updateHideBatchModels}
-        onToggleDisablePromptCaching={updateDisablePromptCaching}
-        onToggleHourPromptCache={updateHourPromptCache}
-        onToggleNitroMode={updateNitroMode}
-        onToggleCheapestMode={updateCheapestMode}
-        onTogglePrivacyMode={updatePrivacyMode}
-        onToggleZdrMode={updateZdrMode}
-        onToggleSmoothStreaming={updateSmoothStreaming}
-        updateChecks={updateChecks}
-        onToggleUpdateChecks={updateUpdateChecks}
-        onTogglePromptNavigationRail={updatePromptNavigationRail}
-        onExportChats={exportChats}
-        onImportChats={importChats}
-        onNotify={showToast}
-      />
+      {settingsOpen !== null && (
+        <Suspense fallback={null}>
+          <SettingsDrawer
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            keyStatus={keyStatus}
+            onSaveKey={saveKey}
+            onSwitchProvider={switchProvider}
+            provider={activeProvider}
+            providers={providers}
+            conversationProvider={currentProvider}
+            conversationKind={isWritingMode ? "story" : "chat"}
+            onMoveToProvider={isWritingMode && activeStoryId ? moveStoryToActiveProvider : null}
+            chats={chats}
+            activeChatId={activeChatId}
+            models={models}
+            chatModels={chatModels}
+            chatMode={chatMode}
+            settings={settings}
+            setSettings={setSettings}
+            defaultModel={defaultModel}
+            preferences={preferences}
+            onTogglePreference={updatePreference}
+            modelLocked={activeModelLocked}
+            onPersist={persistSettings}
+            chatSystemPrompt={chatSystemPrompt}
+            onSaveChatSystemPrompt={saveChatSystemPrompt}
+            onModelSelected={(name) => showToast(`Model selected: ${name}`)}
+            onSetDefaultModel={(id) => updateDefaultModel(id, !activeChatId && !activeStoryId)}
+            onExportChats={exportChats}
+            onImportChats={importChats}
+            onNotify={showToast}
+          />
+        </Suspense>
+      )}
       <ConfirmModal
         dialog={confirmDialog}
         onClose={() => {
@@ -3856,27 +2626,18 @@ function App() {
         onCreate={startNewStory}
       />
       <NotificationStack notifications={notifications} />
-      {tour.isActive && tour.currentStep && (
-        <TourOverlay
-          step={tour.currentStep}
-          stepNumber={tour.stepIndex + 1}
-          stepCount={tour.stepCount}
-          isLastStep={tour.isLastStep}
-          onNext={tour.isLastStep ? tour.finish : tour.next}
-          onPrevious={tour.previous}
-          onClose={tour.finish}
-        />
-      )}
-      {writeTour.isActive && writeTour.currentStep && (
-        <TourOverlay
-          step={writeTour.currentStep}
-          stepNumber={writeTour.stepIndex + 1}
-          stepCount={writeTour.stepCount}
-          isLastStep={writeTour.isLastStep}
-          onNext={writeTour.isLastStep ? finishWriteTour : writeTour.next}
-          onPrevious={writeTour.previous}
-          onClose={finishWriteTour}
-        />
+      {activeTour.currentStep && (
+        <Suspense fallback={null}>
+          <TourOverlay
+            step={activeTour.currentStep}
+            stepNumber={activeTour.stepIndex + 1}
+            stepCount={activeTour.stepCount}
+            isLastStep={activeTour.isLastStep}
+            onNext={activeTour.isLastStep ? finishTour : activeTour.next}
+            onPrevious={activeTour.previous}
+            onClose={finishTour}
+          />
+        </Suspense>
       )}
     </div>
   );

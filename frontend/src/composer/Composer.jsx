@@ -8,20 +8,21 @@ import {
   effectiveThinkingEnabled,
   reasoningEffortLabel,
 } from "../modelReasoning.js";
-import { useRef, useState, useEffect } from "react";
+import { lazy, Suspense, useRef, useState, useEffect } from "react";
 import { promptModelName } from "../modelFormatting.js";
 import { useMediaQuery } from "../useMediaQuery.js";
 import AttachmentChips from "../attachments/AttachmentChips.jsx";
 import AttachButton from "../attachments/AttachButton.jsx";
 import { MAX_FILES_PER_MESSAGE } from "../attachments/attachmentsApi.js";
 import { MaskIcon } from "../components/IconButton.jsx";
-import { ChevronDown, Square, Plus, SlidersHorizontal, BookOpen, Lightbulb, ScrollText, History as HistoryIcon, RefreshCw } from "lucide-react";
+import { ChevronDown, Square, Plus, SlidersHorizontal, BookOpen, Lightbulb, ScrollText, History as HistoryIcon, RefreshCw, ArrowUp } from "lucide-react";
 import { ContextWindowMeter } from "../components/ContextWindowMeter.jsx";
 import { SlidingTabs } from "../components/SlidingTabs.jsx";
-import { WriteHistoryModal } from "../writing/WriteHistoryModal.jsx";
-import { SystemPromptModal } from "../settings/SystemPromptModal.jsx";
 import { DEFAULT_PROVIDER } from "../providers/providerApi.js";
 import { PROVIDER_ICONS } from "../providers/providerOptions.js";
+
+const WriteHistoryModal = lazy(() => import("../writing/WriteHistoryModal.jsx"));
+const SystemPromptModal = lazy(() => import("../settings/SystemPromptModal.jsx"));
 
 const WRITE_GENERATION_MODES = {
   edit: "Edit Chapter",
@@ -473,7 +474,7 @@ export function Composer({
                     : "scale-100 opacity-100 blur-0",
                 )}
               >
-                <i className="fi fi-rr-arrow-small-up send-arrow-icon" />
+                <ArrowUp size={18} strokeWidth={3} aria-hidden="true" />
               </span>
             </button>
             </div>
@@ -494,18 +495,22 @@ export function Composer({
           )}
         </div>
       </div>
-      <WriteHistoryModal
-        open={historyOpen}
-        entries={writeHistoryEntries}
-        title={writeHistoryTitle}
-        onClose={() => setHistoryOpen(false)}
-      />
-      <SystemPromptModal
-        open={systemPromptOpen}
-        value={systemPrompt}
-        onSave={onSaveSystemPrompt}
-        onClose={() => setSystemPromptOpen(false)}
-      />
+      {writeGenerationMode && (
+        <Suspense fallback={null}>
+          <WriteHistoryModal
+            open={historyOpen}
+            entries={writeHistoryEntries}
+            title={writeHistoryTitle}
+            onClose={() => setHistoryOpen(false)}
+          />
+          <SystemPromptModal
+            open={systemPromptOpen}
+            value={systemPrompt}
+            onSave={onSaveSystemPrompt}
+            onClose={() => setSystemPromptOpen(false)}
+          />
+        </Suspense>
+      )}
     </form>
   );
 }

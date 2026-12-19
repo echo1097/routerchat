@@ -1,11 +1,11 @@
 import { lazy, useRef, useLayoutEffect, useCallback, useEffect, Suspense } from "react";
 import { useRafScroller } from "../streamScroll.js";
-import StoryLorebook from "../lorebook/StoryLorebook.jsx";
 import { WriteOperationStatus } from "./WriteOperationStatus.jsx";
 import ChapterStreamingCanvas from "./ChapterStreamingCanvas.jsx";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
-import { ArrowLeft, Menu } from "lucide-react";
+import { Menu } from "lucide-react";
 
+const StoryLorebook = lazy(() => import("../lorebook/StoryLorebook.jsx"));
 const ChapterCanvasEditor = lazy(() => import("./ChapterCanvasEditor.jsx"));
 
 export function StoryWorkspace({
@@ -118,22 +118,24 @@ export function StoryWorkspace({
 
   if (workspaceView === "lorebook" || workspaceView === "characters") {
     return (
-      <StoryLorebook
-        story={activeStory}
-        chapters={chapters}
-        activeChapterId={activeChapterId}
-        entries={lorebookEntries}
-        onBack={onBackToChapter}
-        initialCategory={workspaceView === "characters" ? "character" : "all"}
-        onCreateEntry={onCreateLorebookEntry}
-        onUpdateEntry={onUpdateLorebookEntry}
-        onDeleteEntry={onDeleteLorebookEntry}
-        onConfirmDeleteEntry={onConfirmDeleteLorebookEntry}
-        onRepairTimeline={onRepairTimeline}
-        onRepairLorebook={onRepairLorebook}
-        onGenerateEntry={onGenerateLorebookEntry}
-        locked={writingLocked}
-      />
+      <Suspense fallback={<div role="status" className="m-auto text-sm text-muted">Loading lorebook…</div>}>
+        <StoryLorebook
+          story={activeStory}
+          chapters={chapters}
+          activeChapterId={activeChapterId}
+          entries={lorebookEntries}
+          onBack={onBackToChapter}
+          initialCategory={workspaceView === "characters" ? "character" : "all"}
+          onCreateEntry={onCreateLorebookEntry}
+          onUpdateEntry={onUpdateLorebookEntry}
+          onDeleteEntry={onDeleteLorebookEntry}
+          onConfirmDeleteEntry={onConfirmDeleteLorebookEntry}
+          onRepairTimeline={onRepairTimeline}
+          onRepairLorebook={onRepairLorebook}
+          onGenerateEntry={onGenerateLorebookEntry}
+          locked={writingLocked}
+        />
+      </Suspense>
     );
   }
 
@@ -202,21 +204,5 @@ export function StoryWorkspace({
         </div>
       </div>
     </section>
-  );
-}
-
-function StoryWorkspaceBackButton({ onBack }) {
-  return (
-    <button
-      type="button"
-      onClick={onBack}
-      className={cx(
-        "inline-flex h-8 items-center gap-2 rounded-full bg-white/[0.035] px-3 text-xs font-medium text-neutral-300 shadow-[var(--shadow-border)] hover:bg-white/[0.06] hover:text-neutral-100 hover:shadow-[var(--shadow-border-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
-        CONTROL_MOTION,
-      )}
-    >
-      <ArrowLeft size={14} />
-      Back to chapter
-    </button>
   );
 }

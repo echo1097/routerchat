@@ -1,9 +1,10 @@
-import { useState, useRef, useEffect } from "react";
+import { lazy, Suspense, useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { cx, CONTROL_MOTION } from "../uiShared.js";
 import { X } from "lucide-react";
-import { MarkdownContent } from "../chat/MarkdownContent.jsx";
 import { api } from "../api.js";
+
+const MarkdownContent = lazy(() => import("../chat/MarkdownContent.jsx"));
 
 const FEEDBACK_FORM_URL = "https://forms.gle/gTth2TcXLYAArvGm6";
 
@@ -127,9 +128,11 @@ function ChangelogModal({ open, onClose }) {
           )}
           {status === "ready" && (
             <div className="text-[13px] leading-6 text-neutral-300">
-              <MarkdownContent>
-                {releaseBody || "No description provided for this release."}
-              </MarkdownContent>
+              <Suspense fallback={releaseBody}>
+                <MarkdownContent>
+                  {releaseBody || "No description provided for this release."}
+                </MarkdownContent>
+              </Suspense>
             </div>
           )}
         </div>

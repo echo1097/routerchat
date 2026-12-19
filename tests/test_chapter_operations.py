@@ -2,10 +2,17 @@ import json
 import unittest
 
 from backend.writing.chapterEdits.anchors import blockMapForPrompt, chapterBlocks
-from backend.writing.chapterEdits.applyEdits import applyChapterEdits, applyChapterOperation
-from backend.writing.chapterEdits.editErrors import CHAPTER_EDIT_CONFLICTING_EDITS, CHAPTER_EDIT_INVALID_JSON, CHAPTER_EDIT_INVALID_OPERATION, CHAPTER_EDIT_TARGET_MISMATCH, CHAPTER_EDIT_TRUNCATED, ChapterEditError
+from backend.writing.chapterEdits.applyEdits import applyChapterEdits
+from backend.writing.chapterEdits.editErrors import (
+    CHAPTER_EDIT_CONFLICTING_EDITS,
+    CHAPTER_EDIT_INVALID_JSON,
+    CHAPTER_EDIT_INVALID_OPERATION,
+    CHAPTER_EDIT_TARGET_MISMATCH,
+    CHAPTER_EDIT_TRUNCATED,
+    ChapterEditError,
+)
 from backend.writing.chapterEdits.editSchema import chapterEditBatchSchema, chapterEditOperationSchema
-from backend.writing.chapterEdits.parseEdits import parseChapterEditBatch, parseChapterOperation
+from backend.writing.chapterEdits.parseEdits import parseChapterEditBatch
 from backend.writing.chapterEdits.validateEdits import validateChapterOperation
 from backend.stories.storyRows import wordDiffCounts
 
@@ -656,6 +663,11 @@ class ChapterOperationTest(unittest.TestCase):
             callback()
         self.assertEqual(context.exception.code, code)
 
+    def validatedEdit(self, operation):
+        batch = parseChapterEditBatch(json.dumps(operation))
+        self.assertEqual(len(batch["edits"]), 1)
+        return validateChapterOperation(batch["edits"][0])
+
     def operation(self, operationType, **fields):
         return {
             "operation": operationType,
@@ -691,7 +703,7 @@ class ChapterOperationTest(unittest.TestCase):
             newText="rewritten",
         )
         self.assertEqual(
-            applyChapterOperation(content, operation)["content"],
+            applyChapterEdits(content, {"edits": [operation]})["content"],
             "rewritten",
         )
 
@@ -704,7 +716,7 @@ class ChapterOperationTest(unittest.TestCase):
             "anchor": self.firstBlock["anchorText"],
             "newText": "rewritten paragraph",
         }
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertEqual(result["content"], "rewritten paragraph\n\n***\n\nlast paragraph")
 
     def test_range_anchor_nicknames_are_accepted(self):
@@ -719,7 +731,7 @@ class ChapterOperationTest(unittest.TestCase):
             "endAnchor": blocks[2]["anchorText"],
             "newText": "merged",
         }
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
         self.assertEqual(result["content"], "before\n\nmerged")
 
     def test_a_quote_that_matches_nothing_no_longer_blocks_the_edit(self):
@@ -730,7 +742,7 @@ class ChapterOperationTest(unittest.TestCase):
             "anchor": "something else entirely, from a different chapter",
             "newText": "rewritten paragraph",
         }
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertTrue(result["content"].startswith("rewritten paragraph\n\n***"))
 
     def test_the_real_field_name_wins_when_both_are_sent(self):
@@ -742,7 +754,7 @@ class ChapterOperationTest(unittest.TestCase):
             "anchor": "stale nonsense from an older draft entirely",
             "newText": "rewritten paragraph",
         }
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertEqual(result["content"], "rewritten paragraph\n\n***\n\nlast paragraph")
 
     def test_a_leftover_hash_field_is_ignored_rather_than_fatal(self):
@@ -755,7 +767,7 @@ class ChapterOperationTest(unittest.TestCase):
             "expectedTextHash": "0" * 64,
             "newText": "rewritten paragraph",
         }
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertEqual(result["content"], "rewritten paragraph\n\n***\n\nlast paragraph")
 
     def test_a_retyped_anchor_still_matches(self):
@@ -768,7 +780,7 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText='she said  "not tonight"  and turned away-slowly',
             newText="rewritten",
         )
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
         self.assertEqual(result["content"], "rewritten\n\nlast paragraph")
 
     def test_a_short_anchor_on_the_block_it_names_is_good_enough(self):
@@ -781,7 +793,7 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText="the long",
             newText="rewritten",
         )
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
         self.assertEqual(result["content"], "rewritten\n\nlast paragraph")
 
     def test_a_reworded_anchor_still_finds_the_block_its_id_names(self):
@@ -798,7 +810,7 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText="Outside the confines of the sterile chambers, a world unfolded",
             newText="rewritten",
         )
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
         self.assertTrue(result["content"].startswith("rewritten"))
         self.assertIn("Alex stepped through the doorway", result["content"])
 
@@ -815,7 +827,7 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText="a world unfolded, an expanse of rolling hills drenched in violet",
             newText="rewritten",
         )
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
         self.assertTrue(result["content"].startswith("Outside the sterile chambers"))
         self.assertTrue(result["content"].endswith("rewritten"))
         self.assertNotIn("Alex stepped through the doorway", result["content"])
@@ -827,10 +839,10 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText=self.firstBlock["anchorText"],
             newText="rewritten paragraph",
         )
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertEqual(result["content"], "rewritten paragraph\n\n***\n\nlast paragraph")
-        self.assertEqual(result["deletedBlockIds"], ["p_001"])
-        self.assertEqual(result["insertedBlockIds"], ["p_001"])
+        self.assertEqual(result["edits"][0]["deletedBlockIds"], ["p_001"])
+        self.assertEqual(result["edits"][0]["insertedBlockIds"], ["p_001"])
 
     def test_replace_block_range_deletes_all_inclusive_blocks(self):
         content = "before\n\nreplace one\n\n***\n\nreplace two\n\nafter"
@@ -844,10 +856,10 @@ class ChapterOperationTest(unittest.TestCase):
             newText="rewritten middle",
         )
 
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
 
         self.assertEqual(result["content"], "before\n\nrewritten middle\n\nafter")
-        self.assertEqual(result["deletedBlockIds"], ["p_002", "s_001", "p_003"])
+        self.assertEqual(result["edits"][0]["deletedBlockIds"], ["p_002", "s_001", "p_003"])
 
     def test_replace_block_range_can_replace_through_final_block(self):
         content = "keep this\n\nold ending one\n\nold ending two"
@@ -861,7 +873,7 @@ class ChapterOperationTest(unittest.TestCase):
             newText="new ending",
         )
 
-        result = applyChapterOperation(content, operation)
+        result = applyChapterEdits(content, {"edits": [operation]})
 
         self.assertEqual(result["content"], "keep this\n\nnew ending")
 
@@ -879,15 +891,15 @@ class ChapterOperationTest(unittest.TestCase):
         unknownBlock = {**reversedRange, "startBlockId": "p_999"}
 
         self.assertErrorCode(
-            lambda: applyChapterOperation(self.content, reversedRange),
+            lambda: applyChapterEdits(self.content, {"edits": [reversedRange]}),
             CHAPTER_EDIT_TARGET_MISMATCH,
         )
         self.assertErrorCode(
-            lambda: applyChapterOperation(self.content, changedAnchor),
+            lambda: applyChapterEdits(self.content, {"edits": [changedAnchor]}),
             CHAPTER_EDIT_TARGET_MISMATCH,
         )
         self.assertErrorCode(
-            lambda: applyChapterOperation(self.content, unknownBlock),
+            lambda: applyChapterEdits(self.content, {"edits": [unknownBlock]}),
             CHAPTER_EDIT_TARGET_MISMATCH,
         )
 
@@ -902,8 +914,7 @@ class ChapterOperationTest(unittest.TestCase):
             extra=True,
         )
 
-        parsed = parseChapterOperation(json.dumps(operation))
-        self.assertNotIn("extra", validateChapterOperation(parsed))
+        self.assertNotIn("extra", self.validatedEdit(operation))
 
     def test_replace_block_range_still_needs_every_required_field(self):
         operation = self.operation(
@@ -914,7 +925,7 @@ class ChapterOperationTest(unittest.TestCase):
         )
 
         self.assertErrorCode(
-            lambda: validateChapterOperation(parseChapterOperation(json.dumps(operation))),
+            lambda: self.validatedEdit(operation),
             CHAPTER_EDIT_INVALID_OPERATION,
         )
 
@@ -925,7 +936,7 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText=self.sceneBlock["anchorText"],
             newText="a quiet turn",
         )
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertIn("first paragraph\n\na quiet turn\n\nlast paragraph", result["content"])
 
     def test_insert_operations_use_target_anchor(self):
@@ -941,12 +952,12 @@ class ChapterOperationTest(unittest.TestCase):
             anchorText=self.firstBlock["anchorText"],
             newText="new follow-up",
         )
-        self.assertIn("second setup\n\nlast paragraph", applyChapterOperation(self.content, before)["content"])
-        self.assertIn("first paragraph\n\nnew follow-up\n\n***", applyChapterOperation(self.content, after)["content"])
+        self.assertIn("second setup\n\nlast paragraph", applyChapterEdits(self.content, {"edits": [before]})["content"])
+        self.assertIn("first paragraph\n\nnew follow-up\n\n***", applyChapterEdits(self.content, {"edits": [after]})["content"])
 
     def test_append_lands_at_the_end(self):
         operation = self.operation("appendToChapter", newText="final paragraph")
-        result = applyChapterOperation(self.content, operation)
+        result = applyChapterEdits(self.content, {"edits": [operation]})
         self.assertTrue(result["content"].endswith("last paragraph\n\nfinal paragraph"))
 
     def test_parser_digs_the_json_out_of_whatever_the_model_wrapped_it_in(self):
@@ -958,15 +969,15 @@ class ChapterOperationTest(unittest.TestCase):
             "operation": "appendToChapter",
             "newText": "continue",
         }
-        self.assertEqual(parseChapterOperation(raw), expected)
-        self.assertEqual(parseChapterOperation("```json\n" + raw + "\n```"), expected)
-        self.assertEqual(parseChapterOperation("here is the edit: " + raw), expected)
-        self.assertEqual(parseChapterOperation(raw + "\n\nlet me know what you think"), expected)
+        for output in (raw, "```json\n" + raw + "\n```", "here is the edit: " + raw, raw + "\n\nlet me know what you think"):
+            with self.subTest(output=output):
+                batch = parseChapterEditBatch(output)
+                self.assertEqual([validateChapterOperation(edit) for edit in batch["edits"]], [expected])
 
     def test_parser_still_rejects_output_with_no_object_in_it(self):
-        self.assertErrorCode(lambda: parseChapterOperation("[]"), CHAPTER_EDIT_INVALID_OPERATION)
-        self.assertErrorCode(lambda: parseChapterOperation("no json here at all"), CHAPTER_EDIT_INVALID_JSON)
-        self.assertErrorCode(lambda: parseChapterOperation("   "), CHAPTER_EDIT_INVALID_JSON)
+        self.assertErrorCode(lambda: parseChapterEditBatch("[]"), CHAPTER_EDIT_INVALID_OPERATION)
+        self.assertErrorCode(lambda: parseChapterEditBatch("no json here at all"), CHAPTER_EDIT_INVALID_JSON)
+        self.assertErrorCode(lambda: parseChapterEditBatch("   "), CHAPTER_EDIT_INVALID_JSON)
 
     def test_parser_rejects_legacy_shapes_and_invalid_fields(self):
         cases = [
@@ -976,7 +987,7 @@ class ChapterOperationTest(unittest.TestCase):
         ]
         for operation in cases:
             self.assertErrorCode(
-                lambda operation=operation: parseChapterOperation(json.dumps(operation)),
+                lambda operation=operation: self.validatedEdit(operation),
                 CHAPTER_EDIT_INVALID_OPERATION,
             )
 
@@ -989,7 +1000,7 @@ class ChapterOperationTest(unittest.TestCase):
             "blockId": "p_001",
             "extra": True,
         }
-        validated = validateChapterOperation(parseChapterOperation(json.dumps(operation)))
+        validated = self.validatedEdit(operation)
         self.assertEqual(set(validated), {"operation", "newText"})
 
     def test_target_validation_rejects_missing_and_unknown_targets(self):
@@ -1009,13 +1020,16 @@ class ChapterOperationTest(unittest.TestCase):
             endBlockId="p_999",
             newText="replacement",
         )
-        self.assertErrorCode(lambda: parseChapterOperation(json.dumps(missingBlock)), CHAPTER_EDIT_INVALID_OPERATION)
         self.assertErrorCode(
-            lambda: applyChapterOperation(self.content, unknownBlock),
+            lambda: self.validatedEdit(missingBlock),
+            CHAPTER_EDIT_INVALID_OPERATION,
+        )
+        self.assertErrorCode(
+            lambda: applyChapterEdits(self.content, {"edits": [unknownBlock]}),
             CHAPTER_EDIT_TARGET_MISMATCH,
         )
         self.assertErrorCode(
-            lambda: applyChapterOperation(self.content, unknownRangeEnd),
+            lambda: applyChapterEdits(self.content, {"edits": [unknownRangeEnd]}),
             CHAPTER_EDIT_TARGET_MISMATCH,
         )
 

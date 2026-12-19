@@ -40,6 +40,8 @@ import {
   getModelContextLimit,
   toFiniteNumber,
   getContextWindowInfo,
+  getCacheInfo,
+  withUsageTime,
   isFreeModel,
   isBatchModel,
   promptModelName,
@@ -487,11 +489,16 @@ function App() {
           : null
       );
 
-    return getContextWindowInfo(
+    const contextInfo = getContextWindowInfo(
       isWritingMode && contextTokens === null ? 0 : contextTokens,
       contextLimit,
     );
-  }, [activeMessages, isWritingMode, brainstorm.latestGeneration, latestStoryGeneration, models, settings.model, storyWorkspaceView]);
+    if (!contextInfo) return null;
+
+    const cacheMinutes = preferences.disable_prompt_caching ? 0 : preferences.hour_prompt_cache ? 60 : 5;
+
+    return { ...contextInfo, cache: getCacheInfo(latestItemWithUsage, cacheMinutes) };
+  }, [activeMessages, isWritingMode, brainstorm.latestGeneration, latestStoryGeneration, models, settings.model, storyWorkspaceView, preferences.disable_prompt_caching, preferences.hour_prompt_cache]);
 
   const loadChats = useCallback(async () => {
     const payload = await api("/api/chats");
@@ -2146,7 +2153,7 @@ function App() {
             });
           }
           if (event.type === "usage") {
-            setLatestStoryGeneration(event.value || null);
+            setLatestStoryGeneration(withUsageTime(event.value));
           }
           if (event.type === "error") {
             streamFailed = true;

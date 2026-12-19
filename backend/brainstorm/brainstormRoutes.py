@@ -79,11 +79,13 @@ def getBrainstorm(story_id: str) -> dict[str, Any]:
             "prompt_tokens": latest_generation["prompt_tokens"],
             "completion_tokens": latest_generation["completion_tokens"],
             "reasoning_tokens": latest_generation["reasoning_tokens"],
+            "cached_tokens": latest_generation["cached_tokens"],
             "total_tokens": latest_generation["total_tokens"],
             "cost": latest_generation["cost"],
             "provider_name": latest_generation["provider_name"],
             "generation_time": latest_generation["generation_time"],
             "latency": latest_generation["latency"],
+            "created_at": latest_generation["created_at"],
         }
     return {
         "nodes": [

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { liveErrorNotice, requestErrorNotice } from "../components/errorNotice.js";
 import { storyApi } from "../writing/storyApi.js";
+import { withUsageTime } from "../modelFormatting.js";
 
 export function useBrainstorm({
   activeStoryId, activeChapterId, activeStoryIdRef, settings, isStreaming, setIsStreaming,
@@ -205,7 +206,7 @@ export function useBrainstorm({
             return;
           }
           if (event.type === "usage") {
-            setLatestGeneration(event.value || null);
+            setLatestGeneration(withUsageTime(event.value));
             return;
           }
           if (event.type === "error") {
